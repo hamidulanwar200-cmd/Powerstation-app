@@ -1,0 +1,1764 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Power Station</title>
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#000000">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="icon" href="icon-192.png">
+
+<!-- v27: Home পেজ এখন Live Power Flow (MAINS-LOAD-BATTERY) দিয়ে শুরু; Monitor-এ মিটার + চার্ট + সেন্সর/ডিভাইস। -->
+<!-- v24: নিয়ন অ্যাপ ডিজাইন - Home/Monitor/Logs/Alerts/Settings ট্যাব, SOC গেজ। ডেটা-লজিক v23-এর মতোই। -->
+<!-- v23: ডুপ্লিকেট কমানো (৩/৪ বার দেখানো স্ট্যাটাস/রিডিং এক জায়গায়) + SENSORS & DEVICES প্যানেল (লোগোসহ)। ESP32 v24 + Pico v14 এর সাথে। -->
+<!-- v21: SD/RTC/Display/Temp স্ট্যাটাস কার্ড + ACTIVITY LOG (DASH/BLE/PICO/BTN)। ESP32 v21 + Pico v14 লাগবে। -->
+<!-- v17: ক্যাপাসিটি এখন /cap_cmd-এ লেখে (ESP32 v20); রিমোট WiFi reset ফার্মওয়্যারে ডিফল্ট বন্ধ। -->
+<!-- v16: MAINS কার্ডে ডেটা আসার আগে (বা মেইনস না থাকলে) খালি পালস-সার্কেল দেখাত - এখন ডিফল্টে লুকানো, প্লাগ ধূসর। -->
+<!-- v15: Web Bluetooth (BLE) - WiFi/ইন্টারনেট ছাড়াই ESP32 v17-এর সাথে সরাসরি কানেক্ট (Chrome/Edge)। আগের সব ফিচার একই। -->
+<!-- v14: ESP32 v16 + Pico v8 এর সাথে - ফুল হলে ব্যাটারি আলাদা/লোড মেইনস থেকে (power_mode=bypass), মেইনস গেলে ব্যাটারি থেকে (backup) -->
+<style>
+* { margin:0; padding:0; box-sizing:border-box; }
+body { background:#0d0d0d; color:#fff; font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif; }
+
+.header { background:#111; border-bottom:2px solid #1a1a1a; padding:12px 15px; display:flex; justify-content:space-between; align-items:center; }
+.header h1 { font-size:16px; color:#fff; letter-spacing:4px; }
+.status-dot { display:flex; align-items:center; gap:6px; font-size:11px; color:#666; }
+.dot { width:8px; height:8px; border-radius:50%; background:#333; }
+.dot.online { background:#22c55e; box-shadow:0 0 6px #22c55e; }
+.dot.offline { background:#ef4444; }
+.hdr-right { display:flex; align-items:center; gap:10px; }
+.ble-btn { background:#0a1a2a; color:#60a5fa; border:1px solid #60a5fa; border-radius:14px; padding:5px 10px; font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif; font-size:10px; font-weight:bold; letter-spacing:1px; cursor:pointer; white-space:nowrap; }
+.ble-btn.on { background:#062a3a; color:#00e0ff; border-color:#00e0ff; box-shadow:0 0 6px #00e0ff55; }
+.ico { vertical-align:-2px; margin-right:3px; }
+.ble-btn.busy { color:#f5a524; border-color:#f5a524; background:#241100; }
+.ble-toast { position:fixed; left:50%; bottom:18px; transform:translateX(-50%); background:#111; color:#fff; border:1px solid #60a5fa; border-radius:8px; padding:9px 14px; font-size:11px; font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif; z-index:99; display:none; max-width:90%; text-align:center; }
+.src-tag { font-size:9px; letter-spacing:1px; color:#60a5fa; }
+
+.panel { background:#111; padding:10px 12px; margin:8px 10px 0; border-radius:6px; border:1px solid #1a1a1a; }
+.panel-title { font-size:10px; letter-spacing:3px; padding:5px 10px; margin:-10px -12px 10px; text-align:center; }
+.panel-title.solar { background:#3a2a00; color:#f5a524; }
+.panel-title.battery { background:#1a3a2a; color:#22c55e; }
+.panel-title.load { background:#1a1a3a; color:#38bdf8; }
+
+.row3 { display:flex; justify-content:space-between; gap:6px; }
+.row3 .col { flex:1; text-align:center; }
+.row3 .lbl { font-size:8px; color:#555; letter-spacing:1px; margin-bottom:3px; }
+.row3 .val { font-size:15px; font-weight:bold; }
+.val.orange { color:#f5a524; } .val.green { color:#22c55e; } .val.blue { color:#38bdf8; }
+.unit { font-size:9px; color:#666; }
+
+.sensor-tag { font-size:8px; margin-top:6px; text-align:right; letter-spacing:1px; }
+.sensor-tag.ok { color:#22c55e; } .sensor-tag.bad { color:#ef4444; }
+
+.metric { margin-bottom:10px; }
+.metric-label { font-size:9px; color:#555; letter-spacing:2px; margin-bottom:3px; }
+.metric-value { font-size:22px; font-weight:bold; line-height:1; }
+.metric-value.green { color:#22c55e; }
+.metric-value.orange { color:#f5a524; }
+.metric-unit { font-size:11px; color:#666; margin-left:3px; }
+
+.batt-bar { height:10px; background:#1a1a1a; border-radius:5px; margin-top:6px; overflow:hidden; }
+.batt-fill { height:100%; border-radius:5px; transition:width 1s; background:linear-gradient(90deg,#ef4444,#f5a524,#22c55e); }
+
+.badge { display:inline-block; padding:2px 8px; border-radius:3px; font-size:10px; font-weight:bold; letter-spacing:1px; }
+.badge.charging { background:#3a2a00; color:#f5a524; border:1px solid #f5a524; }
+.badge.not-charging { background:#1a1a1a; color:#555; border:1px solid #333; }
+.badge.bypass { background:#06222e; color:#7dd3fc; border:1px solid #7dd3fc; }   /* v14: ব্যাটারি আলাদা, লোড মেইনস থেকে */
+.badge.backup { background:#3a2a00; color:#f5a524; border:1px solid #f5a524; }   /* v14: মেইনস নেই, ব্যাটারি থেকে */
+
+.cap-row { display:flex; gap:6px; margin-top:8px; align-items:center; }
+.cap-row input { flex:1; background:#0a0a0a; border:1px solid #333; color:#fff; font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif; padding:6px; border-radius:4px; font-size:12px; }
+.cap-row button { background:#1a2a1a; color:#22c55e; border:1px solid #22c55e; border-radius:4px; padding:6px 10px; font-size:10px; font-weight:bold; cursor:pointer; }
+
+.chart-box { background:#0a0a0a; border-radius:4px; padding:6px; margin:8px 10px 0; }
+canvas { width:100% !important; display:block; }
+.chart-tooltip { position:absolute; background:#1a1a1a; border:1px solid #333; border-radius:4px; padding:4px 8px; font-size:9px; color:#fff; pointer-events:none; display:none; white-space:nowrap; z-index:10; }
+
+.badge { display:inline-block; }
+
+.weather-box { background:#111; border:1px solid #1a1a1a; border-radius:6px; padding:10px 12px; margin:10px 10px 0; display:flex; align-items:center; gap:14px; }
+.weather-icon-wrap { position:relative; width:48px; height:48px; display:flex; align-items:center; justify-content:center; flex-shrink:0; }
+.weather-icon { font-size:34px; display:inline-block; }
+.weather-icon.sun { animation: sunPulse 3s ease-in-out infinite; }
+@keyframes sunPulse { 0%,100%{ transform:scale(1); filter:drop-shadow(0 0 3px #f5a524); } 50%{ transform:scale(1.12); filter:drop-shadow(0 0 9px #f5a524); } }
+.weather-icon.cloud, .weather-icon.rain, .weather-icon.storm { animation: cloudDrift 3.5s ease-in-out infinite; }
+@keyframes cloudDrift { 0%,100%{ transform:translateX(-3px); } 50%{ transform:translateX(3px); } }
+.weather-icon.moon { animation: moonGlow 4s ease-in-out infinite; }
+@keyframes moonGlow { 0%,100%{ filter:drop-shadow(0 0 2px #99bbff); } 50%{ filter:drop-shadow(0 0 7px #99bbff); } }
+.rain-drops { position:absolute; top:30px; left:6px; width:36px; height:16px; pointer-events:none; }
+.rain-drops span { position:absolute; top:-6px; width:2px; height:8px; background:#38bdf8; border-radius:1px; opacity:0; animation: rainFall 0.9s linear infinite; }
+.rain-drops span:nth-child(1){ left:2px; animation-delay:0s; }
+.rain-drops span:nth-child(2){ left:10px; animation-delay:0.2s; }
+.rain-drops span:nth-child(3){ left:18px; animation-delay:0.4s; }
+.rain-drops span:nth-child(4){ left:26px; animation-delay:0.1s; }
+.rain-drops span:nth-child(5){ left:32px; animation-delay:0.3s; }
+@keyframes rainFall { 0%{ top:-6px; opacity:0; } 15%{ opacity:1; } 100%{ top:20px; opacity:0; } }
+.weather-icon.storm { animation: cloudDrift 3.5s ease-in-out infinite, flash 2.2s ease-in-out infinite; }
+@keyframes flash { 0%,90%,100%{ filter:brightness(1); } 93%{ filter:brightness(2.2); } 96%{ filter:brightness(1); } }
+.weather-info { flex:1; }
+.weather-temp { font-size:22px; font-weight:bold; color:#fff; line-height:1; }
+.weather-desc { font-size:11px; color:#aaa; margin-top:3px; letter-spacing:0.5px; }
+.weather-loc { font-size:9px; color:#555; margin-top:3px; letter-spacing:1px; }
+.weather-range { font-size:9px; color:#666; text-align:right; }
+
+.fan-box { background:#111; border:1px solid #1a1a1a; border-radius:6px; padding:10px; margin:10px 10px 0; }
+.fan-inner { display:flex; align-items:center; justify-content:space-between; }
+.fan-icon { font-size:36px; display:inline-block; transition:transform 0.1s; }
+.fan-icon.spinning { animation: spin 0.5s linear infinite; }
+@keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+.fan-info { flex:1; margin-left:12px; }
+.fan-status-text { font-size:16px; font-weight:bold; }
+.fan-mode-text { font-size:10px; color:#555; margin-top:3px; }
+.fan-btns { display:flex; gap:6px; }
+.fan-btn { border:none; border-radius:4px; padding:6px 10px; font-size:9px; font-weight:bold; cursor:pointer; letter-spacing:1px; font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif; }
+.fan-btn-on { background:#1a1a1a; color:#22c55e; border:1px solid #22c55e; }
+.fan-btn-off { background:#1a1a1a; color:#ef4444; border:1px solid #ef4444; }
+.fan-btn-auto { background:#1a1a1a; color:#00aaff; border:1px solid #00aaff; }
+
+.lvd-warning { background:#3a0a0a; border:1px solid #ef4444; color:#ef4444; border-radius:6px; padding:10px; text-align:center; font-size:11px; font-weight:bold; letter-spacing:1px; animation: pulse-warn 1.5s ease-in-out infinite; margin:8px 10px 0; }
+@keyframes pulse-warn { 0%,100% { opacity:1; } 50% { opacity:0.55; } }
+
+.relay-status-box { margin:8px 10px 0; background:#111; border:1px solid #1a1a1a; border-radius:6px; padding:10px 14px; display:flex; align-items:center; justify-content:space-between; }
+.relay-status-box.relay-on-style { border-color:#22c55e; background:#0a1a0f; }
+.relay-status-box.relay-off-style { border-color:#ef4444; background:#1a0a0a; }
+.relay-status-box.relay-lvd-style { border-color:#ef4444; background:#1a0a0a; animation: pulse-warn 1.5s ease-in-out infinite; }
+.relay-status-box.relay-short-style { border-color:#f59e0b; background:#241100; animation: pulse-warn 0.7s ease-in-out infinite; }
+.short-warning { background:#241100; border:1px solid #f59e0b; color:#f59e0b; border-radius:6px; padding:10px; text-align:center; font-size:11px; font-weight:bold; letter-spacing:1px; animation: pulse-warn 0.7s ease-in-out infinite; margin:8px 10px 0; }
+.btn-reset-short { background:#241100; color:#f59e0b; border:1px solid #f59e0b; border-radius:6px; padding:10px; font-size:11px; font-weight:bold; letter-spacing:1px; cursor:pointer; font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif; width:100%; margin-top:6px; }
+.relay-label { font-size:9px; letter-spacing:3px; color:#555; margin-bottom:4px; }
+.relay-state-text { font-size:22px; font-weight:bold; }
+.relay-state-text.on { color:#22c55e; } .relay-state-text.off { color:#ef4444; }
+.relay-reason { font-size:9px; color:#555; margin-top:3px; letter-spacing:1px; }
+.relay-icon { font-size:32px; }
+
+.bottom { padding:10px; display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+.card { background:#111; border:1px solid #1a1a1a; border-radius:6px; padding:10px; }
+.card.full { grid-column:1/-1; }
+.card-label { font-size:9px; color:#555; letter-spacing:2px; margin-bottom:6px; }
+.card-value { font-size:18px; font-weight:bold; color:#fff; }
+.time-display { font-size:22px; font-weight:bold; color:#fff; }
+
+.sensor-status-row { display:flex; gap:8px; }
+.sensor-status-row .card { flex:1; text-align:center; }
+
+.btn-row { display:grid; grid-template-columns:1fr 1fr; gap:8px; padding:10px; }
+.btn { border:none; border-radius:6px; padding:12px; font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif; font-size:10px; letter-spacing:2px; cursor:pointer; font-weight:bold; }
+.btn-relay-on { background:#22c55e; color:#000; }
+.btn-relay-off { background:#1a1a1a; color:#22c55e; border:1px solid #22c55e; }
+.btn-reset { background:#1a1a1a; color:#ef4444; border:1px solid #ef4444; }
+.btn-wipe { background:#2a0808; color:#ff5555; border:1px solid #ff5555; font-weight:bold; letter-spacing:1px; }
+.btn-wifi { background:#1a1a2a; color:#a78bfa; border:1px solid #a78bfa; }
+
+/* ---- HISTORY (v10) ---- */
+.hist-tabs { display:flex; gap:6px; margin-bottom:8px; }
+.htab { flex:1; background:#1a1a1a; color:#888; border:1px solid #2a2a2a; border-radius:6px; padding:8px; font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif; font-size:10px; letter-spacing:2px; cursor:pointer; font-weight:bold; }
+.htab.on { background:#22c55e; color:#000; border-color:#22c55e; }
+.hist-wrap { overflow-x:auto; -webkit-overflow-scrolling:touch; max-height:360px; overflow-y:auto; }
+.hist-table { width:100%; border-collapse:collapse; font-size:10px; white-space:nowrap; }
+.hist-table th { color:#555; font-size:8px; letter-spacing:1px; text-align:right; padding:4px 6px; border-bottom:1px solid #1a1a1a; position:sticky; top:0; background:#111; }
+.hist-table td { text-align:right; padding:5px 6px; border-bottom:1px solid #161616; color:#ddd; }
+.hist-table th:first-child, .hist-table td:first-child { text-align:left; color:#38bdf8; }
+.hist-table td.warn { color:#f59e0b; cursor:help; }
+.hist-foot { display:flex; justify-content:space-between; align-items:center; gap:8px; margin-top:8px; font-size:9px; color:#666; }
+.hist-foot .btn { padding:8px 14px; background:#1a1a1a; color:#22c55e; border:1px solid #22c55e; }
+
+/* ---- LIVE POWER FLOW (v13) ---- */
+.fp-wrap { background:#090c0a; border-radius:10px; padding:2px; }
+.fp-wrap svg { width:100%; height:auto; display:block; }
+.fp-wrap text { font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif; }
+.fp-stale { opacity:.45; transition:opacity .4s; }
+.fp-fl { fill:none; stroke-linecap:round; stroke-dasharray:6 14; animation:fpflow 1s linear infinite; }
+.fp-hd { fill:none; stroke-linecap:round; stroke-dasharray:2 18; stroke-dashoffset:-4; animation:fpflow2 1s linear infinite; filter:drop-shadow(0 0 3px #ffffff); }
+@keyframes fpflow { to { stroke-dashoffset:-20; } }
+@keyframes fpflow2 { to { stroke-dashoffset:-24; } }
+.fp-wv { animation:fpwave 3s linear infinite; }
+@keyframes fpwave { from { transform:translateX(0); } to { transform:translateX(-44px); } }
+.fp-bub { animation:fpbub 2.2s ease-in infinite; }
+@keyframes fpbub { 0% { transform:translateY(0); opacity:0; } 15% { opacity:.8; } 100% { transform:translateY(-40px); opacity:0; } }
+.fp-pulse { animation:fppulse 1.4s ease-in-out infinite; }
+@keyframes fppulse { 0%,100% { opacity:.3; } 50% { opacity:1; } }
+.fp-blink { animation:fpblink .8s linear infinite; }
+@keyframes fpblink { 0%,49% { opacity:1; } 50%,100% { opacity:.2; } }
+.fp-spin { animation:fpspin .35s linear infinite; transform-box:fill-box; transform-origin:center; }
+@keyframes fpspin { to { transform:rotate(360deg); } }
+.fp-led { animation:fpled 1.3s linear infinite; filter:drop-shadow(0 0 2px #66ff99); }
+@keyframes fpled { 0% { opacity:1; } 10% { opacity:.1; } 18% { opacity:1; } 52% { opacity:1; } 60% { opacity:.1; } 66% { opacity:1; } 100% { opacity:1; } }
+.fp-led.off { animation:none; opacity:.12; filter:none; }
+.fp-spark { animation:fpspark .22s linear infinite; transform-box:fill-box; transform-origin:center; filter:drop-shadow(0 0 3px #ffe066); }
+@keyframes fpspark { 0% { opacity:1; transform:scale(1); } 50% { opacity:.3; transform:scale(.7); } 100% { opacity:1; transform:scale(1); } }
+.fp-ring { animation:fpring 2.4s ease-out infinite; transform-box:fill-box; transform-origin:center; }
+@keyframes fpring { 0% { transform:scale(.6); opacity:.7; } 100% { transform:scale(2.4); opacity:0; } }
+.fp-ac { stroke-dasharray:26 8; animation:fpac 1.2s linear infinite; filter:drop-shadow(0 0 2px currentColor); }
+@keyframes fpac { to { stroke-dashoffset:-34; } }
+
+/* ---- v23: SENSORS & DEVICES + কমপ্যাক্ট মিটার ---- */
+.meter { width:100%; border-collapse:collapse; }
+.meter th { font-size:8px; color:#555; letter-spacing:1px; font-weight:normal; text-align:right; padding:0 4px 5px; }
+.meter td { text-align:right; padding:8px 4px; border-top:1px solid #1a1a1a; font-size:14px; font-weight:bold; white-space:nowrap; }
+.meter th:first-child, .meter td:first-child { text-align:left; font-size:9px; letter-spacing:2px; padding-left:0; }
+.dev-grp { font-size:8px; letter-spacing:2px; color:#555; margin:12px 0 6px; }
+.dev-grp:first-child { margin-top:0; }
+.dev-grid { display:grid; grid-template-columns:repeat(4,1fr); gap:6px; }
+.dev { --c:#555; background:#0a0a0a; border:1px solid #1f1f1f; border-radius:8px; padding:8px 2px 6px; text-align:center; min-width:0; }
+.dev.ok { --c:#22c55e; } .dev.bad { --c:#ef4444; border-color:#ef4444; background:#1a0a0a; } .dev.warn { --c:#ffb300; border-color:#5a4300; } .dev.na { --c:#555; }
+.dev svg { width:22px; height:22px; color:var(--c); display:block; margin:0 auto 4px; }
+.dev-n { font-size:8px; font-weight:bold; letter-spacing:1px; color:#ddd; }
+.dev-s { font-size:7px; color:#555; margin-top:1px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.dev-v { font-size:9px; font-weight:bold; color:var(--c); margin-top:3px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.dev.spin svg { animation:spin .5s linear infinite; }
+.dev.tap { cursor:pointer; }
+.mini-btn { float:right; background:#1a1a1a; color:#ef4444; border:1px solid #ef4444; border-radius:4px; padding:2px 8px; font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif; font-size:8px; letter-spacing:1px; font-weight:bold; cursor:pointer; }
+
+/* ================= v24 : নিয়ন ডার্ক অ্যাপ ডিজাইন ================= */
+:root{--bg:#050b1a;--c1:#0e1a3a;--c2:#08112a;--bd:rgba(90,140,255,.28);--g:#22c55e;--cy:#38bdf8;--or:#fb923c;--pu:#a78bfa;--rd:#ef4444;--am:#f5b942;--tx:#e8eeff;--mu:#7e8db5}
+html{background:var(--bg)}
+body{background:radial-gradient(120% 60% at 50% 0%,#0f2150 0%,#050b1a 60%) fixed;color:var(--tx);font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;max-width:520px;margin:0 auto;padding-bottom:92px;min-height:100vh}
+.header{background:transparent;border:0;padding:14px 16px 6px}
+.header h1{font-size:18px;letter-spacing:2px;font-weight:800}
+.header .sub{font-size:10px;color:var(--mu);margin-top:3px;letter-spacing:.5px}
+.status-dot{color:var(--mu)} .ble-btn{border-radius:16px;font-family:inherit}
+.page{display:none;padding:6px 0 0}.page.on{display:block}
+.panel,.card,.relay-status-box,.weather-box,.chart-box{background:linear-gradient(160deg,var(--c1),var(--c2));border:1px solid var(--bd);border-radius:16px;box-shadow:0 0 18px rgba(40,90,220,.12),inset 0 1px 0 rgba(255,255,255,.04)}
+.panel{margin:12px 12px 0;padding:12px}
+.panel-title{background:none!important;color:var(--tx)!important;text-align:left;letter-spacing:1.5px;font-size:12px;font-weight:700;margin:-2px 0 10px;padding:0}
+.chart-box{margin:12px 12px 0;padding:10px}.weather-box{margin:12px 12px 0}
+.relay-status-box{margin:12px 12px 0;padding:14px}.short-warning{margin:12px 12px 0;border-radius:14px}
+.bottom{padding:0;gap:8px}.card{padding:10px}.card-label{color:var(--mu)}
+.btn,.hist-foot .btn,.htab{font-family:inherit;border-radius:12px}
+.htab.on{background:var(--cy);border-color:var(--cy)}
+.hist-table th{background:#0b1531}
+.lbl,.metric-label{color:var(--mu)!important}
+.ble-toast{bottom:88px;font-family:inherit}
+/* gauge */
+.gauge{margin:6px 12px 0;padding:6px 8px 14px;text-align:center;position:relative;background:radial-gradient(80% 70% at 50% 40%,rgba(30,210,120,.13),transparent 70%),linear-gradient(160deg,var(--c1),var(--c2));border:1px solid var(--bd);border-radius:20px}
+.gauge svg{width:100%;max-width:300px;height:auto;display:block;margin:0 auto}
+.pill{display:inline-flex;align-items:center;gap:6px;margin-top:-34px;position:relative;padding:8px 22px;border-radius:20px;font-weight:800;font-size:14px;letter-spacing:.5px;color:#fff;background:#118a45;border:1px solid var(--g);box-shadow:0 0 14px rgba(34,197,94,.45)}
+.pill.am{background:#7a5a00;border-color:var(--am);box-shadow:0 0 14px rgba(255,194,51,.4)}.pill.rd{background:#7a1020;border-color:var(--rd);box-shadow:0 0 14px rgba(239,68,68,.5)}.pill.cy{background:#07566b;border-color:var(--cy);box-shadow:0 0 14px rgba(56,189,248,.4)}.pill.na{background:#2a3350;border-color:#555;box-shadow:none}
+.pill-sub{font-size:11px;color:var(--mu);margin-top:8px;padding:0 10px}
+.bigv{margin:12px 12px 0;display:flex;align-items:center;justify-content:center;gap:14px;padding:12px;background:linear-gradient(160deg,var(--c1),var(--c2));border:1px solid var(--bd);border-radius:16px}
+.bigv b{display:block;font-size:30px;font-weight:800;line-height:1}.bigv span{font-size:11px;color:var(--mu)}
+.g4{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:10px 12px 0}
+.g2{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:10px 12px 0}
+.tl{border-radius:14px;padding:10px 8px;text-align:center;background:linear-gradient(160deg,var(--c1),var(--c2));border:1px solid var(--bd)}
+.tl b{display:block;font-size:15px;font-weight:800}.tl span{font-size:10px;color:var(--mu)}
+.tl.big{display:flex;align-items:center;gap:10px;text-align:left;padding:12px}
+.tl.big b{font-size:20px}.tl.big small{display:block;font-size:10px;color:var(--mu);margin-top:2px}
+.tl.gn{border-color:rgba(34,197,94,.5);background:linear-gradient(160deg,#0b3a24,#08142a)}.tl.or{border-color:rgba(251,146,60,.5);background:linear-gradient(160deg,#3d2008,#08142a)}
+.tl.cyn{border-color:rgba(56,189,248,.5)}.tl.rdn{border-color:rgba(239,68,68,.5)}
+.tl svg{width:28px;height:28px;flex:none}
+/* alerts */
+.atabs{display:flex;gap:8px;margin:10px 12px 0}.atab{flex:1;padding:9px;border-radius:12px;border:1px solid var(--bd);background:var(--c2);color:var(--tx);font-weight:700;font-size:12px;cursor:pointer}.atab.on{background:#3b82f6;border-color:#60a5fa}
+.al{display:flex;gap:12px;align-items:center;margin:8px 12px 0;padding:11px 12px;border-radius:14px;background:linear-gradient(160deg,var(--c1),var(--c2));border:1px solid var(--bd)}
+.al .ic{width:30px;height:30px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-weight:800;flex:none}
+.al.critical .ic{background:var(--rd)}.al.warning .ic{background:var(--am);color:#000}.al.info .ic{background:#3b82f6}.al.ok .ic{background:#1fa856}
+.al b{font-size:13px;display:block}.al small{font-size:11px;color:var(--mu)}.al .tm{margin-left:auto;font-size:10px;color:var(--mu);white-space:nowrap}
+.sec{margin:16px 14px 0;font-size:11px;letter-spacing:1.5px;color:var(--mu);font-weight:700}
+/* nav */
+.nav{position:fixed;left:0;right:0;bottom:0;z-index:50;display:flex;justify-content:space-around;max-width:520px;margin:0 auto;padding:8px 8px calc(8px + env(safe-area-inset-bottom,0px));background:rgba(6,12,30,.94);backdrop-filter:blur(10px);border-top:1px solid var(--bd)}
+.nav button{position:relative;flex:1;background:none;border:0;color:var(--mu);font-size:10px;font-weight:600;padding:6px 0;border-radius:12px;display:flex;flex-direction:column;align-items:center;gap:3px;cursor:pointer;font-family:inherit}
+.nav button.on{color:#fff;background:#12306e;box-shadow:0 0 12px rgba(40,120,255,.5)}
+.nav svg{width:22px;height:22px}
+.nav .bdg{position:absolute;top:0;right:22%;min-width:16px;height:16px;border-radius:8px;background:var(--rd);color:#fff;font-size:10px;line-height:16px;display:none}
+.setrow{margin:12px 12px 0}
+
+/* ===== v24b: উন্নত গ্রাফিক্স ===== */
+body{background:radial-gradient(90% 40% at 50% 0%,#17358a 0%,transparent 70%),radial-gradient(70% 35% at 100% 55%,rgba(120,60,220,.18),transparent 70%),radial-gradient(70% 35% at 0% 80%,rgba(20,200,255,.12),transparent 70%),#050b1a fixed}
+.logo{width:40px;height:40px;filter:drop-shadow(0 0 8px rgba(34,197,94,.8))}
+.header h1{background:linear-gradient(90deg,#fff,#9fd2ff);-webkit-background-clip:text;background-clip:text;color:transparent}
+.panel,.chart-box{box-shadow:0 0 24px rgba(30,100,255,.16),inset 0 1px 0 rgba(255,255,255,.07);border-color:rgba(100,150,255,.35)}
+.panel-title::before{content:'';display:inline-block;width:4px;height:13px;border-radius:2px;background:var(--cy);margin-right:8px;vertical-align:-2px;box-shadow:0 0 8px var(--cy)}
+.gauge{overflow:hidden;box-shadow:0 0 30px rgba(40,140,255,.25),inset 0 1px 0 rgba(255,255,255,.08);border-color:rgba(90,160,255,.45)}
+.mtn{position:absolute;left:0;right:0;bottom:0;width:100%;height:58%;z-index:0}
+.pill,.pill-sub{z-index:1}.pill{font-size:15px;background:linear-gradient(180deg,#19b85c,#0d7a3b)}
+.pill.am{background:linear-gradient(180deg,#d19a00,#7a5a00)}.pill.rd{background:linear-gradient(180deg,#e0344a,#7a1020)}.pill.cy{background:linear-gradient(180deg,#14a9cf,#07566b)}.pill.na{background:linear-gradient(180deg,#3a4668,#232b45)}
+.pill-sub{color:#cfe0ff;text-shadow:0 1px 4px #000}
+.bigv{border-color:rgba(56,189,248,.5);box-shadow:0 0 22px rgba(56,189,248,.2),inset 0 1px 0 rgba(255,255,255,.07)}
+.bigv svg{filter:drop-shadow(0 0 8px #38bdf8)}
+.bigv b{background:linear-gradient(90deg,#fff,#9fe8ff);-webkit-background-clip:text;background-clip:text;color:transparent;font-size:34px}
+.tl{box-shadow:inset 0 1px 0 rgba(255,255,255,.07),0 4px 14px rgba(0,0,0,.35)}
+.tl.gn{box-shadow:0 0 20px rgba(34,197,94,.25),inset 0 1px 0 rgba(255,255,255,.08)}.tl.or{box-shadow:0 0 20px rgba(251,146,60,.25),inset 0 1px 0 rgba(255,255,255,.08)}
+.tl.cyn{background:linear-gradient(160deg,#0a2f4d,#08142a);box-shadow:0 0 20px rgba(56,189,248,.22),inset 0 1px 0 rgba(255,255,255,.08)}
+.tl.rdn{background:linear-gradient(160deg,#3d0e1a,#08142a);box-shadow:0 0 20px rgba(239,68,68,.22),inset 0 1px 0 rgba(255,255,255,.08)}
+.tl.big svg{width:42px;height:42px;padding:9px;border-radius:13px;background:rgba(255,255,255,.07);filter:drop-shadow(0 0 7px currentColor)}
+.g4 .tl b{text-shadow:0 0 10px currentColor}
+.al{box-shadow:0 0 14px rgba(40,90,220,.15)}.al .ic{box-shadow:0 0 12px currentColor}
+.al.critical .ic{box-shadow:0 0 12px var(--rd)}.al.warning .ic{box-shadow:0 0 12px var(--am)}.al.ok .ic{box-shadow:0 0 12px #1fa856}.al.info .ic{box-shadow:0 0 12px #3b82f6}
+#actLog>div{padding:7px 9px;margin:4px 0;border-radius:10px;background:rgba(255,255,255,.04);border:1px solid rgba(100,150,255,.12)}
+.dev{box-shadow:inset 0 1px 0 rgba(255,255,255,.05)}.dev.ok svg{filter:drop-shadow(0 0 6px #22c55e)}.dev.bad svg{filter:drop-shadow(0 0 6px #ef4444)}
+.nav{background:linear-gradient(180deg,rgba(14,28,66,.92),rgba(5,10,26,.97))}
+.nav button.on{background:linear-gradient(180deg,#1a469c,#0f2a66)}.nav button.on svg{filter:drop-shadow(0 0 6px #7fb8ff)}
+.relay-status-box{box-shadow:0 0 22px rgba(34,197,94,.15)}
+
+/* ===== v27: থিম (Night = কালো, Day = সাদা) + গ্লো বন্ধ ===== */
+:root{--bg:#000;--c1:#0b0c0f;--c2:#050506;--bd:#21252e;--tx:#e7eaf1;--mu:#8a93a6;--g:#22c55e;--cy:#38bdf8;--or:#fb923c;--am:#f5b942;--rd:#ef4444;--pu:#a78bfa;--pipe:#1a1f2a;--pipe-o:#000;--fp0:#0b0c0f;--fp1:#000;--fc0:#13151a;--fc1:#0b0c0f;--navbg:#000;--navon:#171a21;--grid:#181b23;--axis:#343a47;--cbg0:#0b0c0f;--cbg1:#000;color-scheme:dark}
+html,body{background:var(--bg)!important;color:var(--tx)}
+.nav{background:var(--navbg)!important;border-top:1px solid var(--bd)}
+.nav button.on{background:var(--navon)!important;color:var(--tx)}
+.tl.gn,.tl.or,.tl.cyn,.tl.rdn,.gauge{background:var(--c1)!important}
+.hist-table th{background:var(--c1)}.hist-table td{color:var(--tx)}
+.header h1,.bigv b{background:none!important;-webkit-text-fill-color:currentColor;color:var(--tx)}
+.card-value,.time-display,.weather-temp,.metric-value,.dev-n{color:var(--tx)}
+.weather-desc{color:var(--mu)}
+.dev{background:var(--c2);border-color:var(--bd)}
+.cap-row input{background:var(--c2);color:var(--tx);border-color:var(--bd)}
+.btn-relay-off,.btn-reset,.btn-wifi,.btn-wipe,.hist-foot .btn,.mini-btn,.cap-row button,.htab,.fan-btn{background:var(--c2)!important}
+.htab{color:var(--mu)}.htab.on{background:var(--cy)!important;border-color:var(--cy)!important;color:#000!important}
+.ble-btn{background:var(--c2)}
+.fp-wrap{background:var(--bg);border:1px solid var(--bd);border-radius:14px}
+.fp-wrap text[fill="#ffffff"]{fill:var(--tx)}
+.fp-wrap text[fill="#cccccc"],.fp-wrap text[fill="#8a968e"],.fp-wrap text[fill="#aab4ae"]{fill:var(--mu)}
+.fp-wrap rect[fill="#121a14"]{fill:var(--c2)}.fp-wrap rect[stroke="#243027"]{stroke:var(--bd)}
+.fp-wrap rect[fill="#1c241e"]{fill:var(--pipe)}.fp-wrap rect[fill="#070a08"]{fill:var(--c2)}
+.fp-wrap rect[fill="#222a24"]{fill:var(--c2)}.fp-wrap circle[stroke="#3c4a42"]{stroke:var(--axis)}
+.meter td{background:none}
+.unit{color:var(--mu)}
+
+/* ===== v27: প্রফেশনাল ফিনিশ ===== */
+body{font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased}
+.header{border-bottom:1px solid var(--bd)!important;padding-bottom:10px}
+.panel,.card,.relay-status-box,.weather-box,.chart-box,.tl,.bigv,.al{background:var(--c1)!important;border:1px solid var(--bd)!important;border-radius:14px}
+.panel-title{letter-spacing:1.6px;color:var(--mu)!important;font-size:11px}
+.panel-title::before{background:var(--cy)!important;width:3px;border-radius:2px}
+.tl.gn{border-color:rgba(34,197,94,.45)!important}.tl.or{border-color:rgba(251,146,60,.45)!important}.tl.cyn{border-color:rgba(56,189,248,.45)!important}.tl.rdn{border-color:rgba(239,68,68,.45)!important}
+.tl.big svg{background:var(--c2)!important;border:1px solid var(--bd)}
+.meter td{border-top:1px solid var(--bd)}
+.nav button{font-weight:600}
+.nav button.on{border:1px solid var(--bd)}
+.atab.on{background:var(--cy)!important;border-color:var(--cy)!important;color:#000}
+
+/* গ্লো/ঝলক সম্পূর্ণ বন্ধ */
+*{box-shadow:none!important;text-shadow:none!important}
+*::before,*::after{box-shadow:none!important}
+svg [filter],svg,.logo,.bigv svg,.tl.big svg,.dev svg,.nav svg,.weather-icon,.fp-hd,.fp-led,.fp-spark,.fp-ac,.fp-fl,#fpLw,.g4 .tl b{filter:none!important}
+#fpAura{display:none!important}
+.fan-g{transform-box:fill-box;transform-origin:center}.fan-g.spin{animation:spin .5s linear infinite}
+</style>
+</head>
+<body>
+<div class="header">
+  <div style="display:flex;align-items:center;gap:10px"><svg class="logo" viewBox="0 0 40 40"><defs><linearGradient id="lgG" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#7dff8a"/><stop offset="1" stop-color="#0fb04a"/></linearGradient></defs><rect x="13" y="3" width="14" height="5" rx="1.5" fill="#cfe"/><rect x="9" y="7" width="22" height="30" rx="4" fill="#0a1a2a" stroke="#22c55e" stroke-width="2"/><rect x="12" y="11" width="16" height="23" rx="2" fill="url(#lgG)"/><path d="M21 14l-6 10h4l-1 8 7-11h-4z" fill="#fff"/></svg><div><h1>POWER STATION</h1><div class="sub">INA228 · ESP32-C6 · Smart Monitor</div></div></div>
+  <div class="hdr-right">
+    <button class="ble-btn" id="bleBtn" onclick="bleToggle()"><svg class="ico" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 7.5 17 17l-5 5V2l5 5-10.5 9.5"/></svg> BLE</button>
+    <div class="status-dot">
+      <div class="dot" id="dot"></div>
+      <span id="statusTxt">--</span>
+    </div>
+  </div>
+</div>
+<div class="ble-toast" id="bleToast"></div>
+
+<section class="page on" id="pg_home"><!-- LIVE POWER FLOW -->
+<div class="panel">
+  <div class="panel-title battery">LIVE POWER FLOW</div>
+<div class="fp-wrap">
+<svg id="fpRoot" viewBox="0 0 360 200" role="img" aria-label="Live power flow: mains to battery to load" style="--liq:#22c55e">
+<defs>
+  <radialGradient id="fpBg" cx="50%" cy="0%" r="95%"><stop offset="0" style="stop-color:var(--fp0)"/><stop offset="1" style="stop-color:var(--fp1)"/></radialGradient>
+  <pattern id="fpGrid" width="18" height="18" patternUnits="userSpaceOnUse"><path d="M18 0H0V18" fill="none" stroke="#ffffff" stroke-opacity=".035"/></pattern>
+  <linearGradient id="fpCard" x1="0" y1="0" x2="0" y2="1"><stop offset="0" style="stop-color:var(--fc0)"/><stop offset="1" style="stop-color:var(--fc1)"/></linearGradient>
+  <linearGradient id="fpHdrY" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f5a524" stop-opacity=".26"/><stop offset="1" stop-color="#f5a524" stop-opacity="0"/></linearGradient>
+  <linearGradient id="fpHdrG" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#22c55e" stop-opacity=".26"/><stop offset="1" stop-color="#22c55e" stop-opacity="0"/></linearGradient>
+  <linearGradient id="fpHdrB" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#38bdf8" stop-opacity=".26"/><stop offset="1" stop-color="#38bdf8" stop-opacity="0"/></linearGradient>
+  <linearGradient id="fpLiqG" x1="0" y1="0" x2="0" y2="1"><stop offset="0" style="stop-color:var(--liq);stop-opacity:1"/><stop offset="1" style="stop-color:var(--liq);stop-opacity:.5"/></linearGradient>
+  <linearGradient id="fpGlass" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#f4fff8"/><stop offset=".5" stop-color="#8fa398"/><stop offset="1" stop-color="#d9e6de"/></linearGradient>
+  <linearGradient id="fpMetal" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#e8e8e8"/><stop offset=".5" stop-color="#9a9a9a"/><stop offset="1" stop-color="#d4d4d4"/></linearGradient>
+  <radialGradient id="fpAuraG"><stop offset="0" stop-color="#22c55e" stop-opacity=".38"/><stop offset="1" stop-color="#22c55e" stop-opacity="0"/></radialGradient>
+  <filter id="fpGlow" x="-60%" y="-60%" width="220%" height="220%"><feGaussianBlur stdDeviation="2.2" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+  <clipPath id="fpBC"><rect x="162" y="38" width="36" height="52" rx="3"/></clipPath>
+</defs>
+<rect width="360" height="200" rx="10" fill="url(#fpBg)"/>
+<rect width="360" height="200" rx="10" fill="url(#fpGrid)"/>
+<rect width="360" height="200" rx="10" fill="none" stroke="#5b8cff" stroke-opacity=".35"/>
+
+<!-- cards -->
+<rect id="fpN1" x="0" y="6" width="88" height="122" rx="10" fill="url(#fpCard)" stroke="#f5a524" stroke-opacity=".7" stroke-width="1.4"/>
+<rect x="0" y="6" width="88" height="26" rx="10" fill="url(#fpHdrY)"/>
+<rect id="fpN2" x="272" y="6" width="88" height="122" rx="10" fill="url(#fpCard)" stroke="#22c55e" stroke-opacity=".7" stroke-width="1.4"/>
+<rect x="272" y="6" width="88" height="26" rx="10" fill="url(#fpHdrG)"/>
+<rect id="fpN3" x="136" y="6" width="88" height="122" rx="10" fill="url(#fpCard)" stroke="#38bdf8" stroke-opacity=".7" stroke-width="1.4"/>
+<rect x="136" y="6" width="88" height="26" rx="10" fill="url(#fpHdrB)"/>
+<g stroke="#ffffff" stroke-opacity=".1"><path d="M10 7.5 H78"/><path d="M146 7.5 H214"/><path d="M282 7.5 H350"/></g>
+<text x="44" y="22" font-size="10" font-weight="bold" fill="#f5a524" text-anchor="middle" letter-spacing="2.5">MAINS</text>
+<text x="316" y="22" font-size="10" font-weight="bold" fill="#22c55e" text-anchor="middle" letter-spacing="2.5">BATTERY</text>
+<text x="180" y="22" font-size="10" font-weight="bold" fill="#38bdf8" text-anchor="middle" letter-spacing="2.5">LOAD</text>
+
+<!-- mains: plug, pulse rings, AC wave -->
+<g id="fpRings" style="color:#f5a524;display:none" fill="none" stroke="currentColor" stroke-width="1.2">
+  <circle class="fp-ring" cx="44" cy="52" r="10"/><circle class="fp-ring" cx="44" cy="52" r="10" style="animation-delay:1.2s"/>
+</g>
+<g id="fpPlug" style="color:#555555">
+  <rect x="37" y="35" width="4" height="13" rx="1" fill="url(#fpMetal)"/><rect x="47" y="35" width="4" height="13" rx="1" fill="url(#fpMetal)"/>
+  <rect x="31" y="48" width="26" height="18" rx="5" fill="#222a24" stroke="currentColor" stroke-width="1.5"/>
+  <path d="M35 51 H53" stroke="#ffffff" stroke-opacity=".15"/>
+  <text x="44" y="61" font-size="9" font-weight="bold" fill="currentColor" text-anchor="middle">AC</text>
+  <path d="M44 66 Q44 76 55 78" fill="none" stroke="#7d8a82" stroke-width="3" stroke-linecap="round"/>
+</g>
+<path id="fpAc" class="fp-ac" d="M18 86 q6.5 -8 13 0 t13 0 t13 0 t13 0" fill="none" stroke="#f5a524" stroke-width="1.6" stroke-linecap="round" style="color:#f5a524;display:none"/>
+<text id="fpSv" x="44" y="100" font-size="13" font-weight="bold" fill="#ffffff" text-anchor="middle">0.00V</text>
+<text id="fpSi" x="44" y="112" font-size="10" fill="#cccccc" text-anchor="middle">0.00A</text>
+<text id="fpSp" x="44" y="123" font-size="10" fill="#cccccc" text-anchor="middle">0.0W</text>
+
+<!-- battery (v27: ডানে) -->
+<g transform="translate(136,0)">
+<ellipse id="fpAura" class="fp-pulse" cx="180" cy="64" rx="38" ry="48" fill="url(#fpAuraG)" style="display:none"/>
+<rect x="172" y="31" width="16" height="5" rx="1.5" fill="url(#fpMetal)"/>
+<rect x="162" y="38" width="36" height="52" rx="3" fill="#070a08"/>
+<g clip-path="url(#fpBC)">
+  <g id="fpLiq" transform="translate(0,64)">
+    <path class="fp-wv" style="fill:url(#fpLiqG);opacity:.6" d="M118 0 q11 -5 22 0 t22 0 t22 0 t22 0 t22 0 t22 0 V60 H118 Z"/>
+    <path class="fp-wv" style="fill:url(#fpLiqG)" d="M96 0 q11 5 22 0 t22 0 t22 0 t22 0 t22 0 t22 0 t22 0 V60 H96 Z"/>
+    <path class="fp-wv" fill="none" stroke="#ffffff" stroke-opacity=".4" stroke-width="1" d="M96 0 q11 5 22 0 t22 0 t22 0 t22 0 t22 0 t22 0 t22 0"/>
+  </g>
+  <g id="fpBub" style="display:none" fill="#ffffff">
+    <circle class="fp-bub" cx="170" cy="88" r="1.6"/><circle class="fp-bub" cx="180" cy="90" r="1.4" style="animation-delay:.7s"/><circle class="fp-bub" cx="190" cy="86" r="1.7" style="animation-delay:1.4s"/>
+  </g>
+</g>
+<rect x="164" y="41" width="3" height="42" rx="1.5" fill="#ffffff" fill-opacity=".14"/>
+<g stroke="#ffffff" stroke-opacity=".28"><path d="M193 51 h5 M193 64 h5 M193 77 h5"/></g>
+<rect id="fpBody" x="160" y="36" width="40" height="56" rx="5" fill="none" stroke="url(#fpGlass)" stroke-width="2"/>
+<path id="fpBolt" class="fp-pulse" style="display:none" filter="url(#fpGlow)" fill="#ffffff" d="M183 45 L171 67 H179 L176 85 L190 61 H182 Z"/>
+<g id="fpBoff" style="display:none"><rect x="162" y="56" width="36" height="16" rx="8" fill="#06222e" stroke="#7dd3fc"/><text x="180" y="68" font-size="11" font-weight="bold" fill="#7dd3fc" text-anchor="middle">OFF</text></g>
+<text id="fpSoc" x="180" y="108" font-size="14" font-weight="bold" fill="#ffffff" text-anchor="middle">0%</text>
+<text id="fpBva" x="180" y="122" font-size="10" fill="#cccccc" text-anchor="middle">0.00V 0.00A</text>
+
+</g>
+<g transform="translate(-136,0)"><!-- load: শুধু সংখ্যা (কোনো আইকন/অতিরিক্ত লেখা নয়) -->
+<text id="fpLw" x="316" y="76" font-size="24" font-weight="bold" fill="#ffffff" text-anchor="middle" style="filter:drop-shadow(0 0 4px #38bdf8)">--</text>
+<text id="fpLv" x="316" y="111" font-size="13" font-weight="bold" fill="#ffffff" text-anchor="middle">0.00V</text>
+<text id="fpLa" x="316" y="123" font-size="10" fill="#cccccc" text-anchor="middle">0.00A 0.0W</text>
+<g id="fpSpark" style="display:none"><g class="fp-spark" stroke="#ffe066" stroke-width="2" stroke-linecap="round" fill="none"><path d="M316 38 l-9 -9 M316 38 l9 -9 M316 38 l0 -11 M308 42 l-9 2 M324 42 l9 2"/></g></g>
+
+</g>
+<!-- pipes (glass tubes) -->
+<g fill="none" stroke-linecap="round">
+  <path d="M88 66 H136" style="stroke:var(--pipe-o)" stroke-width="11"/><path d="M88 66 H136" style="stroke:var(--pipe)" stroke-width="8"/><path d="M90 63.5 H134" stroke="#ffffff" stroke-opacity=".08" stroke-width="1.2"/>
+  <path d="M224 66 H272" style="stroke:var(--pipe-o)" stroke-width="11"/><path d="M224 66 H272" style="stroke:var(--pipe)" stroke-width="8"/><path d="M226 63.5 H270" stroke="#ffffff" stroke-opacity=".08" stroke-width="1.2"/>
+</g>
+<g id="fpPa" style="display:none">
+  <path class="fp-fl" stroke="#f5a524" stroke-width="3" d="M88 66 H136" style="filter:drop-shadow(0 0 3px #f5a524)"/>
+  <path class="fp-hd" stroke="#fff3cc" stroke-width="3.6" d="M88 66 H136"/>
+</g>
+<g id="fpPb" style="display:none">
+  <path class="fp-fl" stroke="#38bdf8" stroke-width="3" d="M224 66 H272" style="filter:drop-shadow(0 0 3px #38bdf8)"/>
+  <path class="fp-hd" stroke="#d6e9ff" stroke-width="3.6" d="M224 66 H272"/>
+</g>
+<g id="fpCutA" style="display:none" stroke="#ef4444" stroke-width="2.5" stroke-linecap="round"><path d="M106 60 l12 12 M118 60 l-12 12"/></g>
+<g id="fpCutB" style="display:none" stroke="#ef4444" stroke-width="2.5" stroke-linecap="round"><path d="M242 60 l12 12 M254 60 l-12 12"/></g>
+
+<!-- স্ট্যাটাস/সময় (ফুল হতে বা ব্যাকআপ কত সময়) - ব্যানার বক্স ছাড়া -->
+<rect id="fpBan" x="0" y="0" width="1" height="1" style="display:none"/>
+<circle id="fpDot" class="fp-pulse" cx="22" cy="164" r="4.5" fill="#22c55e"/>
+<text id="fpMsg" x="196" y="170" font-size="15" font-weight="bold" fill="#22c55e" text-anchor="middle">--</text>
+</svg>
+</div>
+</div>
+
+
+
+<div class="bigv"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:34px;height:34px;color:var(--cy)"><path d="M13 2L4 14h7l-1 8 9-12h-7z"/></svg><div><b id="hVolt">0.00 V</b><span>Battery Voltage</span></div></div>
+<div class="g4">
+ <div class="tl"><b id="hMv" style="color:var(--am)">0.0</b><span>MAINS V</span></div>
+ <div class="tl"><b id="hLv" style="color:var(--cy)">0.0</b><span>LOAD V</span></div>
+ <div class="tl"><b id="hCy">--</b><span>CYCLES</span></div>
+ <div class="tl"><b id="hCap">--</b><span>CAP Ah</span></div>
+</div>
+<div class="g2">
+ <div class="tl big gn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color:var(--g)"><path d="M12 19V5M5 12l7-7 7 7"/></svg><div><b id="hChg">0.00 A</b><small>Charge In · <span id="hChgW">0.0 W</span></small></div></div>
+ <div class="tl big or"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color:var(--or)"><path d="M12 5v14M5 12l7 7 7-7"/></svg><div><b id="hLoad">0.00 A</b><small>Load Out · <span id="hLoadW">0.0 W</span></small></div></div>
+ <div class="tl big cyn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color:var(--cy)"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg><div><b id="hPow">0.0 W</b><small>Battery Power</small></div></div>
+ <div class="tl big rdn" onclick="fanCycle()" style="cursor:pointer" title="Tap: FAN AUTO / ON / OFF"><svg viewBox="0 0 24 24" id="hFan" style="color:var(--mu)"><g transform="translate(12 12) scale(.8)" fill="currentColor" stroke="none"><g class="fan-g" id="hFanG"><path d="M0 0C6-2 11-8 7-15 2-13-2-7 0 0Z"/><path transform="rotate(90)" d="M0 0C6-2 11-8 7-15 2-13-2-7 0 0Z"/><path transform="rotate(180)" d="M0 0C6-2 11-8 7-15 2-13-2-7 0 0Z"/><path transform="rotate(270)" d="M0 0C6-2 11-8 7-15 2-13-2-7 0 0Z"/></g></g></svg><div><b id="hTemp">0.0 °C</b><small>Box Temp · <span id="hFanTxt">FAN --</span></small></div></div>
+</div>
+<div id="shortWarning" class="short-warning" style="display:none;">
+  ⚠ SHORT CIRCUIT / OVERCURRENT DETECTED — LOAD CUT OFF
+  <button class="btn-reset-short" onclick="resetShortCircuit()">ACKNOWLEDGE &amp; RESET LOAD</button>
+</div>
+
+<!-- MAIN RELAY STATUS (স্ট্যাটাস + অন/অফ বাটন একসাথে) -->
+<div class="relay-status-box" id="relayStatusBox">
+  <div style="flex:1;min-width:0;padding-right:8px;">
+    <div class="relay-label">MAIN RELAY (LOAD)</div>
+    <div class="relay-state-text off" id="relayStateText">OFF</div>
+    <div class="relay-reason" id="relayReason">—</div>
+  </div>
+  <div style="display:flex;flex-direction:column;align-items:center;gap:6px;">
+    <div class="relay-icon" id="relayIcon">🔴</div>
+    <button class="btn btn-relay-off" id="relayBtn" onclick="toggleRelay()" style="padding:8px 12px;letter-spacing:1px;">RELAY OFF</button>
+  </div>
+</div>
+
+<!-- LOCAL WEATHER (Harualchari, Fatikchhari, Chattogram) - all English -->
+<div class="weather-box">
+  <div class="weather-icon-wrap">
+    <span class="weather-icon sun" id="weatherIcon">☀️</span>
+    <div class="rain-drops" id="rainDrops" style="display:none;"><span></span><span></span><span></span><span></span><span></span></div>
+  </div>
+  <div class="weather-info">
+    <div class="weather-temp" id="weatherTemp">--°C</div>
+    <div class="weather-desc" id="weatherDesc">Loading...</div>
+    <div class="weather-loc">Harualchari, Fatikchhari</div>
+  </div>
+  <div class="weather-range" id="weatherRange">↑--° / ↓--°</div>
+</div>
+
+</section>
+<section class="page" id="pg_monitor">
+<!-- POWER METERS (একটাই প্যানেল: আগে ৩টা প্যানেল + ৩টা সেন্সর ট্যাগ ছিল) -->
+<div class="panel">
+  <div class="panel-title battery">POWER METERS (INA228)</div>
+  <table class="meter">
+    <thead><tr><th></th><th>VOLTAGE</th><th>CURRENT</th><th>POWER</th></tr></thead>
+    <tbody>
+      <tr><td style="color:#f5a524;">MAINS</td><td class="val orange" id="solarV">0.00<span class="unit">V</span></td><td class="val orange" id="solarI">0.0<span class="unit">mA</span></td><td class="val orange" id="solarP">0.0<span class="unit">mW</span></td></tr>
+      <tr><td style="color:#22c55e;">BATTERY</td><td class="val green" id="battV">0.00<span class="unit">V</span></td><td class="val green" id="battI">0.0<span class="unit">mA</span></td><td class="val green" id="battP">0.0<span class="unit">mW</span></td></tr>
+      <tr><td style="color:#38bdf8;">LOAD</td><td class="val blue" id="loadV">0.00<span class="unit">V</span></td><td class="val blue" id="loadI">0.0<span class="unit">mA</span></td><td class="val blue" id="loadP">0.0<span class="unit">mW</span></td></tr>
+    </tbody>
+  </table>
+  <div class="row3" style="margin-top:10px;border-top:1px solid #1a1a1a;padding-top:10px;">
+    <div class="col"><div class="lbl">TIME TO FULL</div><div class="val orange" id="timeToFull" style="font-size:13px;">--</div></div>
+    <div class="col"><div class="lbl">RUNTIME LEFT</div><div class="val green" id="runtimeLeft" style="font-size:13px;">--</div></div>
+  </div>
+</div>
+
+<div class="chart-box" style="position:relative;">
+  <div style="font-size:9px;color:#444;margin-bottom:4px;">
+    <button class="mini-btn" onclick="resetAll()">RESET CHART</button><span style="color:#38bdf8;">●</span> LOAD&nbsp;&nbsp;&nbsp;<span style="color:#f5a524;">●</span> CHARGE CURRENT (mA)
+  </div>
+  <canvas id="comboChart" height="120"></canvas>
+  <div class="chart-tooltip" id="comboTip"></div>
+</div>
+
+<!-- SENSORS & DEVICES (সব সেন্সর/ডিভাইসের স্ট্যাটাস এক জায়গায়, লোগোসহ) -->
+<div class="panel">
+  <div class="panel-title load">SENSORS &amp; DEVICES</div>
+  <div id="devPanel"></div>
+</div>
+
+</section>
+<section class="page" id="pg_logs"><!-- ACTIVITY LOG (v21) -->
+<div class="panel">
+  <div class="panel-title battery">ACTIVITY LOG</div>
+  <div id="actLog" style="padding:8px 10px;font-size:11px;font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;color:#aaa;line-height:1.7;">No activity yet</div>
+</div>
+
+<!-- HISTORY -->
+<div class="panel">
+  <div class="panel-title battery">HISTORY (SD LOG)</div>
+  <div class="hist-tabs">
+    <button class="htab on" data-t="hourly" onclick="loadHistory('hourly')">HOUR</button>
+    <button class="htab" data-t="daily" onclick="loadHistory('daily')">DAY</button>
+    <button class="htab" data-t="monthly" onclick="loadHistory('monthly')">MONTH</button>
+  </div>
+  <div class="hist-wrap">
+    <table class="hist-table">
+      <thead><tr><th>TIME</th><th>V AVG</th><th>V MIN</th><th>SOC %</th><th>IN Wh</th><th>OUT Wh</th><th>T MAX</th><th>!</th></tr></thead>
+      <tbody id="histBody"><tr><td colspan="8" style="text-align:center;color:#555;">Loading...</td></tr></tbody>
+    </table>
+  </div>
+  <div class="hist-foot"><span id="histInfo">--</span><button class="btn" onclick="downloadHistCsv()">&#11015; CSV</button></div>
+</div>
+
+</section>
+<section class="page" id="pg_alerts"><div class="atabs"><button class="atab on" data-f="all" onclick="alFilter('all')">All</button><button class="atab" data-f="warning" onclick="alFilter('warning')">Warning</button><button class="atab" data-f="critical" onclick="alFilter('critical')">Critical</button></div><div class="sec">ACTIVE NOW</div><div id="alNow"></div><div class="sec">PAST EVENTS (SD LOG)</div><div id="alPast"></div></section>
+<section class="page" id="pg_settings"><div class="panel"><div class="panel-title">ZERO CALIBRATION &amp; NOISE FILTER</div>
+<table class="meter"><thead><tr><th></th><th>VOLT NOW</th><th>OFFSET</th><th>NOISE</th></tr></thead><tbody>
+<tr><td style="color:#f5a524;">MAINS</td><td class="val" id="zcVs">--</td><td class="val" id="zcOs">--</td><td class="val" id="zcNs">--</td></tr>
+<tr><td style="color:#22c55e;">BATTERY</td><td class="val" id="zcVb">--</td><td class="val" id="zcOb">--</td><td class="val" id="zcNb">--</td></tr>
+<tr><td style="color:#38bdf8;">LOAD</td><td class="val" id="zcVl">--</td><td class="val" id="zcOl">--</td><td class="val" id="zcNl">--</td></tr></tbody></table>
+<div class="sm" id="zcMsg" style="margin:10px 0 0;font-size:12px;color:var(--mu)">--</div>
+<div class="f" style="display:flex;gap:8px;margin-top:10px"><button class="btn btn-relay-off" id="zcBtn" style="flex:2" onclick="zcStart()" disabled>ZERO CALIBRATE</button><button class="btn btn-reset" id="zcRst" style="flex:1" onclick="zcReset()">RESET</button></div>
+<div style="font-size:10px;color:var(--mu);margin-top:8px;line-height:1.6">Works only when all three sensors read 0 V (no source, load or battery connected) and Bluetooth is connected. It stores the zero offset and a small noise dead-band (3&times; measured noise, 2&ndash;20 mA) in the device.</div></div>
+<div class="panel"><div class="panel-title">BATTERY SETTINGS</div>  <div class="cap-row">
+    <input type="number" id="capInput" placeholder="Battery Capacity (Ah)" step="0.1">
+    <button onclick="setCapacity()">SET</button>
+  </div>
+<div style="font-size:10px;color:var(--mu);margin-top:6px;">Set the real battery capacity (Ah).</div></div><div class="panel"><div class="panel-title">SYSTEM</div><div class="bottom">
+  <div class="card">
+    <div class="card-label">MONITORING TIME</div>
+    <div class="time-display" id="monTime">0:00:00</div>
+  </div>
+  <div class="card">
+    <div class="card-label">DHAKA TIME</div>
+    <div class="time-display" id="dhakaTime" style="font-size:18px;">--:--:--</div>
+  </div>
+  <div class="card">
+    <div class="card-label">HEARTBEAT</div>
+    <div class="card-value" id="hb">0</div>
+  </div>
+  <div class="card">
+    <div class="card-label">FREE MEMORY</div>
+    <div class="card-value" id="freeHeap" style="font-size:14px;">--</div>
+  </div>
+  <div class="card">
+    <div class="card-label">REBOOTS</div>
+    <div class="card-value" id="bootCount" style="font-size:16px;">--</div>
+    <div style="font-size:8px;color:#555;margin-top:2px;" id="lastResetReason">--</div>
+  </div>
+  <div class="card">
+    <div class="card-label">WIFI</div>
+    <button class="btn btn-wifi" style="width:100%;padding:8px;" onclick="wifiReset()">RESET WIFI</button>
+  </div>
+  <div class="card">
+    <div class="card-label">FIRMWARE</div>
+    <div class="card-value" id="fwVersion" style="font-size:14px;">--</div>
+  </div>
+</div></div><div class="panel"><div class="panel-title">ACTIONS</div><button class="btn btn-relay-off" style="width:100%;margin-bottom:8px;" onclick="bleToggle()">BLUETOOTH CONNECT / DISCONNECT</button><button class="btn btn-reset" style="width:100%;margin-bottom:8px;" onclick="resetAll()">RESET CHART</button><div class="btn-row" style="padding:10px 0 0;">
+  <button class="btn btn-wifi" style="grid-column:1 / -1;" id="rebootBtn" onclick="rebootRouter()">🔁 REBOOT ROUTER (10s OFF, AUTO ON)</button>
+</div>
+
+<div class="btn-row" style="padding:10px 0 0;">
+  <button class="btn btn-wipe" style="grid-column:1 / -1;" id="wipeBtn" onclick="wipeAllData()">🗑 সব সেভ করা ডাটা মুছুন (পাসওয়ার্ড লাগবে)</button>
+</div>
+
+</div><div class="panel"><div class="panel-title">ABOUT</div><div style="font-size:12px;color:var(--mu);line-height:1.7">Dashboard v27 · ESP32 v27 · Pico v15<br>Data: Firebase / BLE</div></div></section>
+<div class="nav"><button class="on" data-p="home" onclick="showPage('home')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" ><path d="M3 11l9-8 9 8v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z"/></svg>Home</button><button data-p="monitor" onclick="showPage('monitor')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" ><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>Monitor</button><button data-p="logs" onclick="showPage('logs')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" ><path d="M6 2h9l5 5v15H6z"/><path d="M9 12h8M9 16h8"/></svg>Logs</button><button data-p="alerts" onclick="showPage('alerts')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" ><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0"/></svg>Alerts<span class="bdg" id="alBadge">0</span></button><button data-p="settings" onclick="showPage('settings')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" ><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>Settings</button></div>
+<script>
+const BT_ICO='<svg class="ico" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 7.5 17 17l-5 5V2l5 5-10.5 9.5"/></svg>';
+const PICO_ICO='<svg class="ico" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="5" width="14" height="14" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3"/></svg>';
+const FB="https://powerstation-d7738-default-rtdb.firebaseio.com/data";
+const FB_API_KEY="AIzaSyBU97U4qcooDLvWLrksDFgMyYa9yvbW4m4";
+let fbToken="";
+
+// v17: Email/Password লগইন। প্রথমবার ইমেইল-পাসওয়ার্ড জিজ্ঞেস করে; পরে ব্রাউজারে সেভ করা refresh token দিয়ে নিজে নিজে সাইন-ইন।
+// পাসওয়ার্ড সেভ হয় না, শুধু refresh token (localStorage)। "Logout" চাইলে ব্রাউজারের সাইট ডেটা মুছুন বা fbLogout() চালান।
+let fbSigning=false, fbNoPromptUntil=0;
+function fbLogout(){ try{ localStorage.removeItem('ps_fb_rt'); }catch(e){} fbToken=""; }
+async function fbSignIn(){
+  if(fbSigning) return;
+  if(bleActive() || navigator.onLine===false) return;   // v18: BLE চললে বা ইন্টারনেট না থাকলে লগইন পপআপ আসবে না
+  fbSigning=true;
+  try{
+    let rt=''; try{ rt=localStorage.getItem('ps_fb_rt')||''; }catch(e){}
+    if(rt){
+      try{
+        const r=await fetch("https://securetoken.googleapis.com/v1/token?key="+FB_API_KEY,{
+          method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'},
+          body:'grant_type=refresh_token&refresh_token='+encodeURIComponent(rt)
+        });
+        const d=await r.json();
+        if(d && d.id_token){ fbToken=d.id_token; if(d.refresh_token){ try{ localStorage.setItem('ps_fb_rt', d.refresh_token); }catch(e){} } return; }
+        try{ localStorage.removeItem('ps_fb_rt'); }catch(e){}   // refresh token বাতিল - নতুন লগইন
+      }catch(e){ return; }   // নেটওয়ার্ক সমস্যা - পরে আবার
+    }
+    if(Date.now()<fbNoPromptUntil) return;
+    const email=prompt('Firebase ইমেইল:'); if(!email){ fbNoPromptUntil=Date.now()+60000; return; }
+    const pass=prompt('Firebase পাসওয়ার্ড:'); if(!pass){ fbNoPromptUntil=Date.now()+60000; return; }
+    const r=await fetch("https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key="+FB_API_KEY,{
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({email:email.trim(),password:pass,returnSecureToken:true})
+    });
+    const d=await r.json();
+    if(d && d.idToken){
+      fbToken=d.idToken;
+      try{ localStorage.setItem('ps_fb_rt', d.refreshToken); }catch(e){}
+    } else {
+      fbNoPromptUntil=Date.now()+60000;
+      alert('লগইন ব্যর্থ: '+((d&&d.error&&d.error.message)||'অজানা ত্রুটি'));
+    }
+  }catch(e){ /* পরের সাইকেলে আবার চেষ্টা হবে */ }
+  finally{ fbSigning=false; }
+}
+
+// --- সব কমান্ড বাটন (Fan/Relay/Reboot ইত্যাদি) এই হেল্পার দিয়ে যাবে,
+//     যাতে token খালি/এক্সপায়ার্ড থাকলে সাইলেন্টলি ফেইল না করে - এটাই
+//     "ম্যানুয়াল ফ্যান বাটন কাজ করছে না" সমস্যার মূল কারণ ছিল ---
+// ================= v21: ডিভাইস স্ট্যাটাস + অ্যাকশন লগ =================
+function renderDeviceStatus(d){
+  const T=v=>(v===true||v==='true');
+  const online = T(d.pico_online), stat = T(d.pico_stat);
+  if(d.pico_online===undefined||d.pico_online===null){ setDev('pico','na','?'); }
+  else setDev('pico', online?'ok':'bad', online?'LINKED':'OFFLINE');
+  if(!online){ setDev('disp','na','?'); setDev('sd','na','?'); setDev('rtc','na','?'); }
+  else if(!stat){ setDev('disp','na','OLD FW'); setDev('sd','na','OLD FW'); setDev('rtc','na','OLD FW'); }
+  else {
+    const sd=T(d.pico_sd), rtc=T(d.pico_rtc), dp=T(d.pico_disp);
+    setDev('sd', sd?'ok':'bad', sd?'OK':'NOT FOUND');
+    setDev('rtc', rtc?'ok':'warn', rtc?'OK':'NOT SET');
+    setDev('disp', dp?'ok':'na', dp?'OK':'UNVERIFIED');   // ID না পড়তে পারলে লাল নয়, অজানা
+  }
+}
+// ================= v23: SENSORS & DEVICES (লোগোসহ টাইল) =================
+const DI={
+ ina:'<path d="M3 15a9 9 0 0 1 18 0"/><path d="M12 15l4-5"/><circle cx="12" cy="15" r="1.2" fill="currentColor"/><path d="M5 19h14"/>',
+ temp:'<path d="M14 14.8V4.5a2.5 2.5 0 0 0-5 0v10.3a4.5 4.5 0 1 0 5 0z"/>',
+ chip:'<rect x="5" y="5" width="14" height="14" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3"/>',
+ cloud:'<path d="M17.5 19H9a7 7 0 1 1 6.7-9h1.8a4.5 4.5 0 1 1 0 9z"/>',
+ ble:'<path d="M6.5 7.5 17 17l-5 5V2l5 5-10.5 9.5"/>',
+ fan:'<g transform="translate(12 12) scale(.8)" fill="currentColor" stroke="none"><path d="M0 0C6-2 11-8 7-15 2-13-2-7 0 0Z"/><path transform="rotate(90)" d="M0 0C6-2 11-8 7-15 2-13-2-7 0 0Z"/><path transform="rotate(180)" d="M0 0C6-2 11-8 7-15 2-13-2-7 0 0Z"/><path transform="rotate(270)" d="M0 0C6-2 11-8 7-15 2-13-2-7 0 0Z"/></g>',
+ board:'<rect x="3" y="6" width="18" height="14" rx="2"/><path d="M9 6V3h6v3"/><circle cx="8" cy="13" r="1.3"/><circle cx="16" cy="13" r="1.3"/><path d="M10 17h4"/>',
+ monitor:'<rect x="2" y="4" width="20" height="13" rx="2"/><path d="M8 21h8M12 17v4"/>',
+ sd:'<path d="M6 2h8l5 5v13a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2z"/><path d="M8 6v3M11 6v3M14 6v3"/>',
+ clock:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+ mosfet:'<path d="M3 12h5M8 7v10M11 6v3M11 10.5v3M11 15v3M11 7.5h6V2M11 16.5h6V22M11 12h6v4.5"/><path d="M14 10l-3 2 3 2"/>',
+ relay:'<path d="M2 17h5M17 17h5M7 17l9-6"/><circle cx="7" cy="17" r="1.3"/><circle cx="17" cy="17" r="1.3"/><rect x="6" y="3" width="12" height="5" rx="1"/><path d="M12 8v2.5" stroke-dasharray="1 1.5"/>'
+};
+// [id, নাম, সাবটাইটেল, আইকন]
+const DEV_GROUPS=[
+ {t:'POWER SENSORS',  items:[['inaM','MAINS','INA228 0x40','ina'],['inaB','BATTERY','INA228 0x44','ina'],['inaL','LOAD','INA228 0x41','ina'],['temp','TEMP','DS18B20','temp']]},
+ {t:'CONTROLLER (ESP32-C6)', items:[['esp','ESP32','MAIN BOARD','chip'],['cloud','INTERNET','FIREBASE','cloud'],['ble','BLUETOOTH','DIRECT LINK','ble'],['fan','FAN','TAP = MODE','fan']]},
+ {t:'RELAY / MOSFET', items:[['swL','LOAD','MOSFET','mosfet'],['swC','CHARGER','MOSFET','mosfet'],['swB','BATTERY','RELAY','relay'],['swF','FAN','MOSFET','mosfet']]},
+ {t:'LOGGER (PICO)',  items:[['pico','PICO','RP2040 UART','board'],['disp','DISPLAY','ILI9341 TFT','monitor'],['sd','SD CARD','LOG STORAGE','sd'],['rtc','CLOCK','DS3231 RTC','clock']]}
+];
+(function buildDevices(){
+  const box=document.getElementById('devPanel'); if(!box) return;
+  let o='';
+  DEV_GROUPS.forEach(g=>{
+    o+='<div class="dev-grp">'+g.t+'</div><div class="dev-grid">';
+    g.items.forEach(i=>{
+      const tap=(i[0]==='fan');
+      o+='<div class="dev na'+(tap?' tap':'')+'" id="dev_'+i[0]+'"'+(tap?' onclick="fanCycle()" title="AUTO → ON → OFF"':'')+'>'+
+         '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">'+DI[i[3]]+'</svg>'+
+         '<div class="dev-n">'+i[1]+'</div><div class="dev-s">'+i[2]+'</div><div class="dev-v" id="dv_'+i[0]+'">?</div></div>';
+    });
+    o+='</div>';
+  });
+  box.innerHTML=o;
+})();
+// st: ok | bad | warn | na
+function setDev(id, st, txt){
+  const t=document.getElementById('dev_'+id), v=document.getElementById('dv_'+id);
+  if(!t||!v) return;
+  t.className='dev '+st+(t.classList.contains('tap')?' tap':'')+(t.classList.contains('spin')?' spin':'');
+  v.textContent=txt;
+}
+// v26: রিলে/মসফেট - ESP32-র কমান্ড আর INA228 রিডিং মিলিয়ে
+const swBad={};
+function renderSwitches(d){
+  const T=v=>(v===true||v==='true'), n=v=>parseFloat(v)||0;
+  const show=(id,on,fault,proof,msg)=>{
+    swBad[id]=fault?(swBad[id]||0)+1:0;   // পরপর ৩টা রিডিং ভুল হলে তবেই ফল্ট
+    if(swBad[id]>=3) setDev(id,'bad',msg);
+    else setDev(id, proof?'ok':'na', (on?'ON':'OFF')+(proof?' ✓':' ?'));
+  };
+  if(d.load_mosfet===undefined){ ['swL','swC','swB','swF'].forEach(i=>setDev(i,'na','?')); return; }
+  const lm=T(d.load_mosfet), li=n(d.load_current), lv=n(d.load_voltage), lok=T(d.load_sensor_ok);
+  show('swL', lm, lok && (lm ? lv<1 : li>100), lok && lm && li>50, lm?'NO OUTPUT':'NOT CUTTING');
+  const cm=T(d.solar_mosfet)&&!T(d.main_off), ci=n(d.solar_current), sok=T(d.solar_sensor_ok);
+  show('swC', cm, sok && !cm && ci>100, sok && cm && ci>50, 'NOT CUTTING');
+  const bm=T(d.batt_mosfet), bi=n(d.battery_current), bok=T(d.batt_sensor_ok);
+  show('swB', bm, bok && !bm && bi<-100, bok && bm && Math.abs(bi)>50, 'NOT CUTTING');
+  show('swF', T(d.fan_mosfet), false, false, '');
+}
+let fanOnNow=false;
+function setFanUi(mode,on){
+  fanOnNow=!!on;
+  const t=document.getElementById('dev_fan'); if(t) t.classList.toggle('spin',!!on);
+  setDev('fan', on?'ok':'na', String(mode).toUpperCase()+' · '+(on?'ON':'OFF'));
+}
+let dataSrc='', lastNetOk=0, gotData=false;
+function updateLinkTiles(){
+  // ESP32: হার্টবিট থেকে
+  if(!gotData){ setDev('esp','na','?'); }
+  else if(bleActive() || (Date.now()-lastHbTime)/1000<30){ setDev('esp','ok','ONLINE'); }
+  else { setDev('esp','bad','OFFLINE'); }
+  if(gotData && !bleActive() && (Date.now()-lastHbTime)/1000>=30) ['swL','swC','swB','swF'].forEach(i=>setDev(i,'na','?'));
+  // ইন্টারনেট/Firebase
+  if(navigator.onLine===false) setDev('cloud','bad','NO NET');
+  else if(bleActive()) setDev('cloud','na','NOT USED');
+  else if(Date.now()-lastNetOk<15000) setDev('cloud','ok','CONNECTED');
+  else if(!gotData && !lastNetOk) setDev('cloud','na','?');
+  else setDev('cloud','bad','NO DATA');
+  // ব্লুটুথ
+  if(bleBusy) setDev('ble','warn','CONNECTING');
+  else if(bleActive()) setDev('ble','ok','CONNECTED');
+  else setDev('ble','na','OFF');
+}
+setInterval(updateLinkTiles,1000);
+
+let actList=[], actLocalN=0;
+const ACT_COLORS={DASH:'#60a5fa',BLE:'#7c9cff',PICO:'#ffb300',BTN:'#ff5ad1',YOU:'#888'};
+function mergeActLog(d){
+  const s=d.evlog; if(typeof s!=='string'||!s) return;
+  const boot=(d.boot_count||0);
+  const now=Date.now();
+  s.split(';').forEach(p=>{
+    const f=p.split('|'); if(f.length<4) return;
+    const key='E'+boot+':'+f[0];
+    if(actList.some(a=>a.key===key)) return;
+    actList.push({key:key, t:now-(parseInt(f[1])||0)*1000, src:f[2], txt:f.slice(3).join('|')});
+  });
+  actList.sort((a,b)=>b.t-a.t); if(actList.length>40) actList.length=40;
+  renderActLog();
+}
+function logLocal(txt){
+  actList.push({key:'L'+(++actLocalN), t:Date.now(), src:'YOU', txt:'→ '+txt});
+  actList.sort((a,b)=>b.t-a.t); if(actList.length>40) actList.length=40;
+  renderActLog();
+}
+function renderActLog(){
+  const box=document.getElementById('actLog'); if(!box) return;
+  if(!actList.length){ box.textContent='No activity yet'; return; }
+  box.textContent='';
+  const now=Date.now();
+  actList.slice(0,12).forEach(a=>{
+    const sec=Math.max(0,Math.round((now-a.t)/1000));
+    const ago= sec<60? sec+'s' : (sec<3600? Math.floor(sec/60)+'m' : Math.floor(sec/3600)+'h');
+    const row=document.createElement('div');
+    const b=document.createElement('span'); b.textContent=a.src; b.style.cssText='display:inline-block;min-width:44px;font-weight:bold;color:'+(ACT_COLORS[a.src]||'#aaa');
+    const t=document.createElement('span'); t.textContent=ago+' ago'; t.style.cssText='display:inline-block;min-width:60px;color:#555;';
+    const x=document.createElement('span'); x.textContent=a.txt; x.style.color='#ddd';
+    row.appendChild(b); row.appendChild(t); row.appendChild(x); box.appendChild(row);
+  });
+}
+setInterval(renderActLog,1000);
+function cmdLabel(path, body){
+  const m={'/relay_cmd.json':'Relay '+body,'/fan_cmd.json':'Fan '+body,'/short_reset_cmd.json':'Short-circuit reset','/router_reboot_cmd.json':'Router reboot','/cap_cmd.json':'Capacity '+body+'Ah','/wifi_reset_cmd.json':'WiFi reset','/wipe_cmd.json':'Wipe all data'};
+  return m[path]||path;
+}
+
+async function fbCommand(path, body){
+  if(bleActive()){ const okb=await bleSendCmd(path, body); if(okb) logLocal('sent via BLE: '+cmdLabel(path,body)); return okb; }   // v15: BLE সংযুক্ত থাকলে কমান্ড ব্লুটুথ দিয়ে
+  if(!fbToken){ await fbSignIn(); }
+  if(!fbToken){ alert('Firebase-এ সাইন-ইন করা যায়নি, একটু পর আবার চেষ্টা করুন।'); return false; }
+  let r=await fetch(FB+path+"?auth="+fbToken,{method:'PUT',body:JSON.stringify(body)});
+  if(r.status===401){          // টোকেন এক্সপায়ার - নতুন করে সাইন-ইন করে একবার রিট্রাই
+    fbToken="";
+    await fbSignIn();
+    if(!fbToken){ alert('Firebase auth ব্যর্থ হয়েছে, আবার চেষ্টা করুন।'); return false; }
+    r=await fetch(FB+path+"?auth="+fbToken,{method:'PUT',body:JSON.stringify(body)});
+  }
+  if(!r.ok){ alert('কমান্ড পাঠানো যায়নি (HTTP '+r.status+')'); return false; }
+  logLocal('sent via internet: '+cmdLabel(path,body));
+  return true;
+}
+
+let loadData=[], chgData=[];
+let lastChartTime='';
+const CHART_WINDOW_MIN = 360;
+let startTime=Date.now();
+let relayOn=false;
+let lvdActive=false;
+let mainOffActive=false;
+let shortActive=false;
+let lastHb=-1;
+let lastHbTime=Date.now();
+
+function formatDuration(hours){
+  if(!isFinite(hours) || hours<=0) return '--';
+  if(hours>999) return '>999h';
+  const h=Math.floor(hours);
+  const m=Math.round((hours-h)*60);
+  if(m>=60) return (h+1)+'h 0m';
+  return h+'h '+m+'m';
+}
+
+const combo=document.getElementById('comboChart');
+const comboCtx=combo.getContext('2d');
+
+function drawCombo(ctx, canvas, loadArr, chgArr) {
+  const PAD_LEFT=28, PAD_BOT=18, PAD_TOP=6, PAD_RIGHT=6;
+  canvas.width = canvas.offsetWidth || 200;
+  const W=canvas.width, H=canvas.height;
+  const gW=W-PAD_LEFT-PAD_RIGHT, gH=H-PAD_BOT-PAD_TOP;
+  ctx.clearRect(0,0,W,H);
+  ctx.fillStyle='#0a0a0a'; ctx.fillRect(0,0,W,H);
+  const data = loadArr.length>=2 ? loadArr : chgArr;
+  if (data.length<2) {
+    ctx.strokeStyle='#333'; ctx.lineWidth=1;
+    ctx.beginPath(); ctx.moveTo(PAD_LEFT,PAD_TOP); ctx.lineTo(PAD_LEFT,PAD_TOP+gH); ctx.lineTo(PAD_LEFT+gW,PAD_TOP+gH); ctx.stroke();
+    return;
+  }
+  const allVals=[...loadArr.map(x=>x.v), ...chgArr.map(x=>x.v), 1];
+  const rawMax=Math.max(...allVals);
+  const magnitude=Math.pow(10, Math.floor(Math.log10(rawMax)));
+  const yMax=Math.ceil(rawMax/magnitude)*magnitude;
+  const ySteps=5;
+  for (let i=0;i<=ySteps;i++){
+    const yVal=(yMax/ySteps)*i;
+    const y=PAD_TOP+gH-(i/ySteps)*gH;
+    ctx.strokeStyle='#1a1a1a'; ctx.lineWidth=1;
+    ctx.beginPath(); ctx.moveTo(PAD_LEFT,y); ctx.lineTo(PAD_LEFT+gW,y); ctx.stroke();
+    ctx.fillStyle='#444'; ctx.font='7px Courier New'; ctx.textAlign='right';
+    const label = yVal>=1000 ? (yVal/1000).toFixed(1)+'k' : yVal.toFixed(yVal<10?1:0);
+    ctx.fillText(label, PAD_LEFT-3, y+3);
+  }
+  function toMins(t){ if(!t||t.length<5) return 0; const p=t.split(':'); return parseInt(p[0])*60+parseInt(p[1]); }
+  const tFirst=toMins(data[0].t), tLast=toMins(data[data.length-1].t);
+  let tRange=tLast-tFirst; if(tRange<=0) tRange=1;
+  function xPos(t){ const mins=toMins(t); let delta=mins-tFirst; if(delta<0) delta+=1440; return PAD_LEFT+(delta/tRange)*gW; }
+  const startHour=Math.floor(tFirst/60), endHour=Math.ceil((tFirst+tRange)/60);
+  ctx.fillStyle='#444'; ctx.font='8px Courier New'; ctx.textAlign='center';
+  for(let h=startHour;h<=endHour;h++){
+    const mins=h*60; let delta=mins-tFirst; if(delta<0) delta+=1440;
+    if(delta>tRange+1) continue;
+    const x=PAD_LEFT+(delta/tRange)*gW;
+    ctx.strokeStyle='#2a2a2a'; ctx.lineWidth=1;
+    ctx.beginPath(); ctx.moveTo(x,PAD_TOP+gH); ctx.lineTo(x,PAD_TOP+gH+4); ctx.stroke();
+    const hh=(h%24).toString().padStart(2,'0');
+    ctx.fillStyle='#555'; ctx.fillText(hh,x,H-3);
+  }
+  let bandStart=null;
+  data.forEach((d,i)=>{
+    if(d.charging && bandStart===null) bandStart=i;
+    if(!d.charging && bandStart!==null){
+      const x1=xPos(data[bandStart].t), x2=xPos(data[i].t);
+      ctx.fillStyle='rgba(245,165,36,0.07)'; ctx.fillRect(x1,PAD_TOP,x2-x1,gH);
+      ctx.fillStyle='rgba(245,165,36,0.35)'; ctx.fillRect(x1,PAD_TOP,1,gH); ctx.fillRect(x2,PAD_TOP,1,gH);
+      bandStart=null;
+    }
+  });
+  if(bandStart!==null){
+    const x1=xPos(data[bandStart].t);
+    ctx.fillStyle='rgba(245,165,36,0.07)'; ctx.fillRect(x1,PAD_TOP,PAD_LEFT+gW-x1,gH);
+    ctx.fillStyle='rgba(245,165,36,0.35)'; ctx.fillRect(x1,PAD_TOP,1,gH);
+  }
+  function drawLine(arr,color){
+    if(arr.length<2) return;
+    ctx.strokeStyle=color; ctx.lineWidth=1.5; ctx.beginPath();
+    arr.forEach((d,i)=>{ const x=xPos(d.t); const y=PAD_TOP+gH-(Math.abs(d.v)/yMax)*gH; i===0?ctx.moveTo(x,y):ctx.lineTo(x,y); });
+    ctx.stroke();
+  }
+  drawLine(loadArr,'#38bdf8');
+  drawLine(chgArr,'#f5a524');
+  ctx.strokeStyle='#2a2a2a'; ctx.lineWidth=1;
+  ctx.beginPath(); ctx.moveTo(PAD_LEFT,PAD_TOP); ctx.lineTo(PAD_LEFT,PAD_TOP+gH); ctx.lineTo(PAD_LEFT+gW,PAD_TOP+gH); ctx.stroke();
+}
+
+function setupHover(canvas, tipEl, loadArr, chgArr) {
+  function toMins(t){ if(!t||t.length<5) return 0; const p=t.split(':'); return parseInt(p[0])*60+parseInt(p[1]); }
+  canvas.addEventListener('mousemove', e=>{
+    if(loadArr.length<2) return;
+    const rect=canvas.getBoundingClientRect();
+    const mx=(e.clientX-rect.left)*(canvas.width/rect.width);
+    const PAD_LEFT=28, PAD_RIGHT=6;
+    const gW=canvas.width-PAD_LEFT-PAD_RIGHT;
+    const tFirst=toMins(loadArr[0].t), tLast=toMins(loadArr[loadArr.length-1].t);
+    let tRange=tLast-tFirst; if(tRange<=0) tRange=1;
+    const minsAtX=tFirst+((mx-PAD_LEFT)/gW)*tRange;
+    let closest=0, minDist=Infinity;
+    loadArr.forEach((d,i)=>{ let dm=toMins(d.t)-tFirst; if(dm<0) dm+=1440; const dist=Math.abs(dm-(minsAtX-tFirst)); if(dist<minDist){minDist=dist; closest=i;} });
+    const dl=loadArr[closest], dc=chgArr[closest];
+    tipEl.style.display='block';
+    tipEl.style.left=Math.min(e.clientX-rect.left, rect.width-120)+'px';
+    tipEl.style.top='4px';
+    tipEl.innerHTML=`<span style="color:#888">${dl.t}</span><br>`+
+      `<span style="color:#38bdf8">Load: ${dl.v.toFixed(2)}mA</span><br>`+
+      `<span style="color:#f5a524">Charger: ${dc?dc.v.toFixed(2):'0.00'}mA</span>`+
+      `${dl.charging?' <span style="color:#f5a524">⚡</span>':''}`;
+  });
+  canvas.addEventListener('mouseleave', ()=>{ tipEl.style.display='none'; });
+}
+window.addEventListener('load', ()=>{ setupHover(combo, document.getElementById('comboTip'), loadData, chgData); });
+
+function updateTime(){
+  const e=Math.floor((Date.now()-startTime)/1000);
+  const h=Math.floor(e/3600), m=Math.floor((e%3600)/60), s=e%60;
+  document.getElementById('monTime').textContent=`${h}:${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}`;
+}
+function chartToMins(t){ if(!t||t.length<5) return 0; const p=t.split(':'); return parseInt(p[0])*60+parseInt(p[1]); }
+function trimToWindow(arr){
+  if(arr.length<2) return;
+  const lastT=chartToMins(arr[arr.length-1].t);
+  while(arr.length>1){
+    let diff=lastT-chartToMins(arr[0].t);
+    if(diff<0) diff+=1440;
+    if(diff>CHART_WINDOW_MIN) arr.shift(); else break;
+  }
+}
+
+async function fetchData(){
+  if(bleActive()) return;   // v15: BLE থেকে ডেটা আসছে - Firebase পোল দরকার নেই (BLE থামলে নিজে থেকেই Firebase-এ ফেরে)
+  try{
+    if(!fbToken){ await fbSignIn(); if(!fbToken) return; }
+    const r=await fetch(FB+".json?auth="+fbToken);
+    if(r.status===401){ fbToken=""; return; }  // টোকেন এক্সপায়ার - পরের সাইকেলে নতুন করে sign-in
+    const d=await r.json();
+    if(!d) return;
+    lastNetOk=Date.now(); handleData(d);
+  } catch(e){
+    document.getElementById('dot').className='dot offline';
+    document.getElementById('statusTxt').textContent='Offline';
+  }
+}
+
+// v15: Firebase ও BLE - দুই উৎসের ডেটাই এই একই ফাংশনে (একই কী-নাম)
+function handleData(d){
+  try{
+
+    const solarV=parseFloat(d.solar_voltage)||0, solarI=parseFloat(d.solar_current)||0, solarP=parseFloat(d.solar_power)||0;
+    const battV=parseFloat(d.battery_voltage)||0, battI=parseFloat(d.battery_current)||0;
+    const loadV=parseFloat(d.load_voltage)||0, loadI=parseFloat(d.load_current)||0, loadP=parseFloat(d.load_power)||0;
+    const battTemp=parseFloat(d.battery_temp)||0;
+    const soc=parseFloat(d.battery_percent)||0;
+    const capAh=parseFloat(d.battery_capacity_ah);
+    const cycleCount=parseFloat(d.battery_cycle_count);
+    const isChg=!!d.is_charging;
+    const hb=parseInt(d.heartbeat)||0;
+    gotData=true;
+    try{ renderDeviceStatus(d); renderSwitches(d); mergeActLog(d); }catch(e){}   // v21
+    const relayState=(d.relay_state||'off').toLowerCase();
+    const pm=(d.power_mode||'charge').toLowerCase();            // v14: charge | bypass | backup | off
+    const mainsOk=(d.mains_ok===undefined||d.mains_ok===null)?null:!!d.mains_ok;
+    mainOffActive=(relayState==='mainoff');
+
+    // ---- Time to full charge / remaining runtime estimates ----
+    let timeToFullTxt='--', runtimeTxt='--';
+    if(pm==='bypass'){
+      timeToFullTxt=(soc>=99.4)?'FULL':'PAUSED';   // ব্যাটারি আলাদা - চার্জ বন্ধ
+      runtimeTxt=(relayState==='on')?'ON MAINS':'LOAD OFF';
+    } else if(isChg){
+      if(soc>=99.4){
+        timeToFullTxt='FULL';
+      } else if(!isNaN(capAh) && (solarI-loadI)>20){
+        const remAh=capAh*(100-soc)/100;
+        timeToFullTxt=formatDuration(remAh/((solarI-loadI)/1000));   // নিট চার্জ কারেন্ট = চার্জার - লোড
+      } else if(!isNaN(capAh) && solarI>5){
+        timeToFullTxt='LOAD > CHARGE';
+      }
+      runtimeTxt='CHARGING';
+    } else {
+      timeToFullTxt='NOT CHARGING';
+      if(relayState==='on' && !isNaN(capAh) && battI>5){
+        const availAh=capAh*soc/100;
+        runtimeTxt=formatDuration(availAh/(battI/1000));
+      } else if(relayState!=='on'){
+        runtimeTxt=(relayState==='mainoff')?'MAIN OFF':'LOAD OFF';
+      }
+    }
+    document.getElementById('timeToFull').textContent=timeToFullTxt;
+    document.getElementById('runtimeLeft').textContent=runtimeTxt;
+    const fanOn=!!d.fan_mosfet;
+    const fanMode=(d.fan_mode||'auto').toUpperCase();
+    const solarOk=!!d.solar_sensor_ok, loadOk=!!d.load_sensor_ok, battOk=!!d.batt_sensor_ok;
+    const dhakaStr=d.dhaka_time||null;
+
+    document.getElementById('solarV').innerHTML=solarV.toFixed(2)+'<span class="unit">V</span>';
+    document.getElementById('solarI').innerHTML=solarI.toFixed(1)+'<span class="unit">mA</span>';
+    document.getElementById('solarP').innerHTML=solarP.toFixed(1)+'<span class="unit">mW</span>';
+    document.getElementById('battV').innerHTML=battV.toFixed(2)+'<span class="unit">V</span>';
+    document.getElementById('battI').innerHTML=battI.toFixed(1)+'<span class="unit">mA</span>';
+    {   // v18: ব্যাটারি পাওয়ার (V x I); ESP32-র battery_power থাকলে সেটাই, নইলে নিজে হিসাব
+      let bp=parseFloat(d.battery_power); if(isNaN(bp)) bp=battV*battI;
+      const bpTxt=(Math.abs(bp)>=1000)?(bp/1000).toFixed(2)+'<span class="unit">W</span>':bp.toFixed(0)+'<span class="unit">mW</span>';
+      document.getElementById('battP').innerHTML=bpTxt;
+    }
+    document.getElementById('loadV').innerHTML=loadV.toFixed(2)+'<span class="unit">V</span>';
+    document.getElementById('loadI').innerHTML=loadI.toFixed(1)+'<span class="unit">mA</span>';
+    document.getElementById('loadP').innerHTML=loadP.toFixed(1)+'<span class="unit">mW</span>';
+
+
+
+    setDev('inaM', solarOk?'ok':'bad', solarOk?'OK':'NOT FOUND');
+    setDev('inaB', battOk ?'ok':'bad', battOk ?'OK':'NOT FOUND');
+    setDev('inaL', loadOk ?'ok':'bad', loadOk ?'OK':'NOT FOUND');
+    if(d.temp_sensor_ok===undefined||d.temp_sensor_ok===null) setDev('temp','na',battTemp.toFixed(1)+'°C');
+    else if(d.temp_sensor_ok===true||d.temp_sensor_ok==='true') setDev('temp', battTemp<40?'ok':(battTemp<50?'warn':'bad'), battTemp.toFixed(1)+'°C');
+    else setDev('temp','bad','NOT FOUND');
+
+    fanModeNow=fanMode.toLowerCase();
+    setFanUi(fanMode, fanOn);
+    fpState={online:true,solarV,solarI,solarP,battV,battI,loadV,loadI,loadP,soc,temp:battTemp,chg:isChg,relayState,pm,mainsOk,fanOn,fanMode,ttf:timeToFullTxt,rt:runtimeTxt,cycles:cycleCount,capAh};
+    fpLast=Date.now();
+    try{ fpUpdate(fpState); }catch(e){ console.error('flow panel', e); }
+
+    const relayBox=document.getElementById('relayStatusBox');
+    const relayStateText=document.getElementById('relayStateText');
+    const relayReason=document.getElementById('relayReason');
+    const relayIcon=document.getElementById('relayIcon');
+    const shortWarning=document.getElementById('shortWarning');
+    relayBox.classList.remove('relay-on-style','relay-off-style','relay-lvd-style','relay-short-style');
+    if(relayState==='short'){
+      relayStateText.textContent='TRIPPED'; relayStateText.className='relay-state-text off';
+      relayReason.textContent='Short circuit / overcurrent - manual reset needed'; relayIcon.textContent='⚡';
+      relayBox.classList.add('relay-short-style'); shortWarning.style.display='block';
+      lvdActive=false; shortActive=true;
+    } else if(relayState==='lvd'){
+      relayStateText.textContent='LVD'; relayStateText.className='relay-state-text off';
+      relayReason.textContent='Low battery - auto disconnected'; relayIcon.textContent='⚠️';
+      relayBox.classList.add('relay-lvd-style'); lvdActive=true;
+      shortWarning.style.display='none'; shortActive=false;
+    } else if(relayState==='reboot'){
+      relayStateText.textContent='REBOOTING'; relayStateText.className='relay-state-text off';
+      relayReason.textContent='Power-cycling load (10s)...'; relayIcon.textContent='🔁';
+      relayBox.classList.add('relay-off-style'); lvdActive=false;
+      shortWarning.style.display='none'; shortActive=false;
+    } else if(relayState==='overtemp'){
+      relayStateText.textContent='OVER-TEMP'; relayStateText.className='relay-state-text off';
+      relayReason.textContent='Battery too hot - load & charge cut'; relayIcon.textContent='🌡️';
+      relayBox.classList.add('relay-lvd-style'); lvdActive=false;
+      shortWarning.style.display='none'; shortActive=false;
+    } else if(relayState==='mainoff'){
+      relayStateText.textContent='MAIN OFF'; relayStateText.className='relay-state-text off';
+      relayReason.textContent='Main switch is OFF - load & charge cut (hold MAIN 10s on the Pico screen to turn ON)'; relayIcon.textContent='⛔';
+      relayBox.classList.add('relay-off-style'); lvdActive=false;
+      shortWarning.style.display='none'; shortActive=false;
+    } else if(relayState==='on'){
+      relayStateText.textContent='ON'; relayStateText.className='relay-state-text on';
+      relayReason.textContent='Load is ON'+(pm==='bypass'?' - running on mains, battery OFF':(pm==='backup'?' - mains OFF, running on battery':'')); relayIcon.textContent='🟢';
+      relayBox.classList.add('relay-on-style'); lvdActive=false;
+      shortWarning.style.display='none'; shortActive=false;
+    } else {
+      relayStateText.textContent='OFF'; relayStateText.className='relay-state-text off';
+      relayReason.textContent='Manually turned OFF'; relayIcon.textContent='🔴';
+      relayBox.classList.add('relay-off-style'); lvdActive=false;
+      shortWarning.style.display='none'; shortActive=false;
+    }
+    relayOn=(relayState==='on');
+    const relayBtn=document.getElementById('relayBtn');
+    relayBtn.textContent=relayOn?'RELAY ON':'RELAY OFF';
+    relayBtn.className=relayOn?'btn btn-relay-on':'btn btn-relay-off';
+
+    if(dhakaStr) document.getElementById('dhakaTime').textContent=dhakaStr;
+    document.getElementById('hb').textContent=hb;
+
+    const freeHeap=parseInt(d.free_heap);
+    if(!isNaN(freeHeap)){
+      const heapEl=document.getElementById('freeHeap');
+      heapEl.textContent=(freeHeap/1024).toFixed(1)+' KB';
+      heapEl.style.color = freeHeap < 20000 ? '#ef4444' : (freeHeap < 40000 ? '#f5a524' : '#22c55e');
+    }
+
+    const bootCount=parseInt(d.boot_count);
+    const resetReason=d.last_reset_reason||'--';
+    if(!isNaN(bootCount)) document.getElementById('bootCount').textContent=bootCount;
+    const reasonEl=document.getElementById('lastResetReason');
+    const reasonLabels={power_on:'Power On',software:'Manual Restart',crash_panic:'⚠ Crash',
+      task_wdt:'⚠ Hang/Watchdog',interrupt_wdt:'⚠ WDT',other_wdt:'⚠ WDT',
+      brownout:'⚠ Brownout',ext_pin:'Ext Reset',sdio:'SDIO',unknown:'Unknown'};
+    reasonEl.textContent=reasonLabels[resetReason]||resetReason;
+    reasonEl.style.color=(resetReason==='power_on'||resetReason==='software')?'#555':'#f59e0b';
+
+    if(d.firmware_version) document.getElementById('fwVersion').textContent=d.firmware_version;
+
+
+    // ডিভাইসের NTP-sync করা Dhaka time ব্যবহার করা হচ্ছে (ব্রাউজারের লোকাল ঘড়ি না),
+    // যাতে টাইমজোন ভুল থাকলেও গ্রাফের সময় সবসময় সঠিক থাকে
+    let timeStr;
+    if(dhakaStr && dhakaStr!=='--:--:--'){
+      timeStr=dhakaStr.substring(0,5);   // "HH:MM:SS" -> "HH:MM"
+    } else {
+      const now=new Date();
+      timeStr=String(now.getHours()).padStart(2,'0')+':'+String(now.getMinutes()).padStart(2,'0');
+    }
+    if(timeStr!==lastChartTime){
+      lastChartTime=timeStr;
+      loadData.push({t:timeStr, v:loadI, charging:isChg});
+      chgData.push({t:timeStr, v:Math.abs(solarI), charging:isChg});
+      trimToWindow(loadData); trimToWindow(chgData);
+    }
+    drawCombo(comboCtx, combo, loadData, chgData);
+
+    if(hb!==lastHb){ lastHb=hb; lastHbTime=Date.now(); }
+    const sec=(Date.now()-lastHbTime)/1000;
+    if(sec<30){ document.getElementById('dot').className='dot online'; document.getElementById('statusTxt').textContent='Online'; }
+    else{ document.getElementById('dot').className='dot offline'; document.getElementById('statusTxt').textContent='Offline ('+Math.floor(sec)+'s)'; }
+
+  } catch(e){
+    document.getElementById('dot').className='dot offline';
+    document.getElementById('statusTxt').textContent='Offline';
+  }
+}
+
+
+// ================= WEB BLUETOOTH (v15) =================
+// ESP32 v17-এর সাথে সরাসরি। Chrome/Edge (Android/Windows/macOS/Linux) লাগবে; iPhone Safari-তে Web Bluetooth নেই।
+// পেজ https://, http://localhost অথবা file:// থেকে খোলা থাকতে হবে।
+const BLE_SVC='6e400001-b5a3-f393-e0a9-e50e24dcca9e';
+const BLE_TX ='6e400003-b5a3-f393-e0a9-e50e24dcca9e';   // ESP -> এখানে (notify)
+const BLE_RX ='6e400002-b5a3-f393-e0a9-e50e24dcca9e';   // এখান থেকে -> ESP (write)
+let bleDev=null, bleTxCh=null, bleRxCh=null, bleBuf='', bleLast=0, bleOn=false, bleUserStop=false, bleRetry=0, bleBusy=false;
+const bleDec=new TextDecoder();
+const bleEnc=new TextEncoder();
+
+function bleActive(){ return bleOn && (Date.now()-bleLast < 8000); }
+
+function bleToast(msg, ms){
+  const t=document.getElementById('bleToast'); if(!t) return;
+  t.textContent=msg; t.style.display='block';
+  clearTimeout(bleToast._t); bleToast._t=setTimeout(()=>{ t.style.display='none'; }, ms||3000);
+}
+function bleUi(state){
+  const b=document.getElementById('bleBtn'); if(!b) return;
+  if(state==='on'){ b.className='ble-btn on'; b.innerHTML=''+BT_ICO+' BLE ON'; }
+  else if(state==='busy'){ b.className='ble-btn busy'; b.innerHTML=''+BT_ICO+' ...'; }
+  else { b.className='ble-btn'; b.innerHTML=''+BT_ICO+' BLE'; }
+}
+
+async function bleToggle(){
+  if(bleBusy) return;
+  if(bleOn || bleDev){ bleDisconnect(); return; }
+  await bleConnect();
+}
+
+async function bleConnect(){
+  if(!navigator.bluetooth){
+    alert('এই ব্রাউজারে Web Bluetooth নেই।\nAndroid বা কম্পিউটারে Chrome/Edge ব্যবহার করুন (iPhone Safari সাপোর্ট করে না)।');
+    return;
+  }
+  bleBusy=true; bleUserStop=false; bleUi('busy');
+  try{
+    bleDev=await navigator.bluetooth.requestDevice({
+      filters:[{services:[BLE_SVC]},{namePrefix:'PowerStation'}],
+      optionalServices:[BLE_SVC]
+    });
+    bleDev.addEventListener('gattserverdisconnected', bleOnDrop);
+    await bleOpenGatt();
+    bleToast('BLE সংযুক্ত - ডেটা ব্লুটুথ দিয়ে আসছে');
+  }catch(e){
+    if(e && e.name!=='NotFoundError'){ bleToast('BLE ব্যর্থ: '+(e.message||e)); }   // NotFoundError = ইউজার ক্যানসেল করেছে
+    bleDev=null; bleOn=false; bleUi('off');
+  }
+  bleBusy=false;
+}
+
+async function bleOpenGatt(){
+  const server=await bleDev.gatt.connect();
+  const svc=await server.getPrimaryService(BLE_SVC);
+  bleTxCh=await svc.getCharacteristic(BLE_TX);
+  bleRxCh=await svc.getCharacteristic(BLE_RX);
+  bleBuf='';
+  bleTxCh.removeEventListener('characteristicvaluechanged', bleOnData);
+  bleTxCh.addEventListener('characteristicvaluechanged', bleOnData);
+  await bleTxCh.startNotifications();
+  bleOn=true; bleRetry=0; bleLast=Date.now(); bleUi('on');
+}
+
+function bleOnData(ev){
+  bleBuf += bleDec.decode(ev.target.value, {stream:true});
+  let i;
+  while((i=bleBuf.indexOf('\n'))>=0){
+    const line=bleBuf.slice(0,i).trim(); bleBuf=bleBuf.slice(i+1);
+    if(!line) continue;
+    let o; try{ o=JSON.parse(line); }catch(e){ continue; }   // আধা/নষ্ট লাইন বাদ
+    if(o.ack!==undefined){ bleOnAck(o); continue; }
+    bleLast=Date.now();
+    handleData(o);
+  }
+  if(bleBuf.length>6000) bleBuf='';   // সেফটি: '\n' হারিয়ে গেলে বাফার ফুলে না ওঠে
+}
+
+function bleOnAck(o){
+  if(o.ok){ bleToast('✔ '+o.ack); return; }
+  if(o.err==='pin'){ try{ localStorage.removeItem('ps_ble_pin'); }catch(e){} alert('ভুল PIN - কমান্ড নেওয়া হয়নি। আবার চেষ্টা করলে নতুন PIN জিজ্ঞেস করবে।'); }
+  else if(o.err==='latched'){ bleToast('✖ Short/Overtemp ল্যাচ সক্রিয় - এখন সম্ভব না'); }
+  else if(o.err==='lvd'){ bleToast('✖ ব্যাটারি লো (LVD) - এখন সম্ভব না'); }
+  else { bleToast('✖ '+o.ack+' ('+(o.err||'error')+')'); }
+}
+
+function bleOnDrop(){
+  bleOn=false; bleTxCh=null; bleRxCh=null; bleUi('off');
+  if(bleUserStop || !bleDev) return;
+  bleRetry=0; bleAutoReconnect();   // হঠাৎ ছিঁড়ে গেলে নিজে থেকে আবার চেষ্টা
+}
+async function bleAutoReconnect(){
+  if(bleUserStop || !bleDev || bleOn) return;
+  if(bleRetry>=8){ bleToast('BLE আর জোড়া লাগছে না - বাটন চেপে আবার কানেক্ট করুন'); bleDev=null; return; }
+  bleRetry++; bleUi('busy');
+  try{ await bleOpenGatt(); bleToast('BLE আবার সংযুক্ত'); }
+  catch(e){ setTimeout(bleAutoReconnect, 3000); }
+}
+
+function bleDisconnect(){
+  bleUserStop=true;
+  try{ if(bleDev && bleDev.gatt.connected) bleDev.gatt.disconnect(); }catch(e){}
+  bleDev=null; bleOn=false; bleTxCh=null; bleRxCh=null; bleUi('off');
+  bleToast('BLE বন্ধ - Firebase-এ ফিরছে');
+}
+
+// ড্যাশবোর্ডের পুরনো Firebase-পাথ -> BLE কমান্ড
+const BLE_CMD_MAP={
+  '/zerocal_cmd.json':()=>'zerocal',
+  '/zeroreset_cmd.json':()=>'zeroreset',
+  '/relay_cmd.json':          v=>'relay:'+v,
+  '/fan_cmd.json':            v=>'fan:'+v,
+  '/short_reset_cmd.json':    ()=>'shortreset',
+  '/router_reboot_cmd.json':  ()=>'reboot',
+  '/cap_cmd.json':            v=>'cap:'+v,
+  '/wifi_reset_cmd.json':     ()=>'wifireset',
+  '/wipe_cmd.json':           ()=>'wipedata'
+};
+function blePin(){
+  let p=''; try{ p=localStorage.getItem('ps_ble_pin')||''; }catch(e){}
+  if(!p){
+    p=prompt('ডিভাইসের BLE PIN দিন (ফার্মওয়্যারের BLE_CMD_PIN):')||'';
+    if(p){ try{ localStorage.setItem('ps_ble_pin', p); }catch(e){} }
+  }
+  return p;
+}
+async function bleSendCmd(path, body){
+  const f=BLE_CMD_MAP[path];
+  if(!f || !bleRxCh){ alert('এই কমান্ড BLE-তে পাঠানো যায়নি।'); return false; }
+  const pin=blePin(); if(!pin) return false;
+  const data=bleEnc.encode(pin+'|'+f(body));
+  try{
+    if(bleRxCh.writeValueWithResponse) await bleRxCh.writeValueWithResponse(data);
+    else await bleRxCh.writeValue(data);
+    return true;
+  }catch(e){ alert('BLE কমান্ড পাঠানো যায়নি: '+(e.message||e)); return false; }
+}
+
+async function fanCmd(cmd){ await fbCommand("/fan_cmd.json", cmd); }
+let fanModeNow='auto';
+async function fanCycle(){   // একটাই বাটন: AUTO -> ON -> OFF -> AUTO
+  const next = fanModeNow==='auto' ? 'on' : (fanModeNow==='on' ? 'off' : 'auto');
+  const ok = await fbCommand("/fan_cmd.json", next);
+  if(!ok) return;
+  fanModeNow = next;
+  setFanUi(next, fanOnNow);
+}
+
+async function resetShortCircuit(){
+  await fbCommand("/short_reset_cmd.json", 1);
+}
+
+async function toggleRelay(){
+  if(shortActive){ alert('Short-circuit protection is tripped - fix the wiring/load first, then tap "ACKNOWLEDGE & RESET LOAD".'); return; }
+  if(lvdActive){ alert('LVD is active due to low battery - cannot turn on until the battery recharges.'); return; }
+  if(mainOffActive){ alert('Main switch is OFF - turn it ON from the Pico screen (hold MAIN for 10s).'); return; }
+  const newState=!relayOn;
+  const ok=await fbCommand("/relay_cmd.json", newState?'on':'off');
+  if(!ok) return;   // কমান্ড না গেলে UI বদলাবে না, পরের পোলে আসল অবস্থা দেখাবে
+  relayOn=newState;
+  const btn=document.getElementById('relayBtn');
+  btn.textContent=relayOn?'RELAY ON':'RELAY OFF';
+  btn.className=relayOn?'btn btn-relay-on':'btn btn-relay-off';
+}
+
+async function rebootRouter(){
+  if(shortActive){ alert('Short-circuit protection is tripped - cannot power-cycle the load right now.'); return; }
+  const btn=document.getElementById('rebootBtn');
+  btn.disabled=true; btn.textContent='🔁 REBOOTING... (10s)';
+  await fbCommand("/router_reboot_cmd.json", 1);
+  setTimeout(()=>{ btn.disabled=false; btn.textContent='🔁 REBOOT ROUTER (10s OFF, AUTO ON)'; }, 12000);
+}
+
+async function setCapacity(){
+  const val=parseFloat(document.getElementById('capInput').value);
+  if(!val || val<=0){ alert('Please enter a valid Ah value'); return; }
+  const ok=await fbCommand("/cap_cmd.json", val);
+  if(ok) alert('Battery capacity set to: '+val+'Ah\n(The device will read this within the next 10 seconds)');
+}
+
+async function wifiReset(){
+  if(!confirm('This will erase the device\'s saved WiFi and open the config portal (PowerStation-C6 hotspot). WiFi ছাড়াও BLE সংযুক্ত থাকলে কাজ করে। Continue?')) return;
+  const ok=await fbCommand("/wifi_reset_cmd.json", 1);
+  if(ok) alert('Command sent (ESP32-তে ALLOW_REMOTE_WIFI_RESET=true না থাকলে বাদ যাবে). Within 10-15 seconds the device will open the "PowerStation-C6" hotspot (no password needed) - connect with your phone and enter the new WiFi. You have 5 minutes to finish before it times out.');
+}
+
+
+function resetAll(){ loadData=[]; chgData=[]; startTime=Date.now(); }
+
+// ================= v22: সব সেভ করা ডাটা মোছা (পাসওয়ার্ড-সুরক্ষিত) =================
+// মোছে: ESP32 NVS (ব্যাটারি %, সাইকেল কাউন্ট, শর্ট-ল্যাচ, বুট কাউন্ট) + Firebase /history (ঘণ্টা/দিন/মাস) + চার্ট।
+// রাখে: ব্যাটারি ক্যাপাসিটি (Ah), মেইন সুইচ, WiFi। Pico-র SD কার্ড এই বাটনে মোছে না।
+// দ্রষ্টব্য: পাসওয়ার্ড এই ফাইলেই লেখা - এটা শুধু ভুলে চাপ লাগা ঠেকায়, কড়া নিরাপত্তা নয়।
+const WIPE_PASSWORD='71918383';
+async function wipeAllData(){
+  const p=prompt('সব সেভ করা ডাটা (ESP32 + Firebase history) মুছতে পাসওয়ার্ড দিন:');
+  if(p===null) return;
+  if(p.trim()!==WIPE_PASSWORD){ alert('ভুল পাসওয়ার্ড - কিছুই মোছা হয়নি।'); return; }
+  if(!bleActive() && (Date.now()-lastHbTime)>30000){
+    alert('ESP32 এখন অফলাইন - মোছার কমান্ড পৌঁছাবে না, তাই কিছুই মোছা হয়নি। ডিভাইস অনলাইন (বা BLE সংযুক্ত) হলে আবার চেষ্টা করুন।');
+    return;
+  }
+  if(!confirm('নিশ্চিত? এটা ফেরানো যাবে না:\n- ESP32-তে সেভ করা ব্যাটারি %, সাইকেল কাউন্ট, বুট কাউন্ট মুছবে (ESP32 রিস্টার্ট হবে)\n- Firebase-এর ঘণ্টা/দিন/মাসের history মুছবে\n- ব্যাটারি ক্যাপাসিটি (Ah) ও WiFi থাকবে')) return;
+  const btn=document.getElementById('wipeBtn');
+  btn.disabled=true; btn.textContent='মুছছি...';
+  const done=[], failed=[];
+  try{
+    // ১) ESP32: BLE সংযুক্ত থাকলে ব্লুটুথে, নইলে Firebase-এর মাধ্যমে
+    const okEsp=await fbCommand('/wipe_cmd.json', 1);
+    (okEsp?done:failed).push('ESP32 (ব্যাটারি %, সাইকেল, বুট কাউন্ট)');
+    // ২) Firebase history (ইন্টারনেট থাকলে)
+    let okFb=false;
+    if(navigator.onLine!==false){
+      if(!fbToken){ await fbSignIn(); }
+      if(fbToken){
+        let r=await fetch(FB_ROOT+'/history.json?auth='+fbToken,{method:'DELETE'});
+        if(r.status===401){ fbToken=''; await fbSignIn(); if(fbToken) r=await fetch(FB_ROOT+'/history.json?auth='+fbToken,{method:'DELETE'}); }
+        okFb=!!(r && r.ok);
+      }
+    }
+    (okFb?done:failed).push('Firebase history');
+    // ৩) ড্যাশবোর্ডের নিজের চার্ট/টেবিল
+    resetAll(); histRows=[]; try{ renderHistory(); }catch(e){}
+    logLocal('wipe: '+(done.length?done.join(', '):'-')+(failed.length?' | FAILED: '+failed.join(', '):''));
+    alert((done.length?'মোছা হয়েছে:\n- '+done.join('\n- '):'')+(failed.length?'\n\nমোছা যায়নি:\n- '+failed.join('\n- ')+'\n(ইন্টারনেট/লগইন/Firebase rules দেখে আবার চেষ্টা করুন)':'')+(okEsp?'\n\nESP32 ৫-১৫ সেকেন্ডের মধ্যে রিস্টার্ট হয়ে নতুন করে শুরু করবে।':''));
+  }catch(e){
+    alert('ডাটা মোছায় সমস্যা: '+(e.message||e));
+  }finally{
+    setTimeout(()=>{ btn.disabled=false; btn.textContent='🗑 সব সেভ করা ডাটা মুছুন (পাসওয়ার্ড লাগবে)'; }, 15000);
+  }
+}
+
+// ================= LOCAL WEATHER (Harualchari, Fatikchhari) =================
+// Open-Meteo - free, no API key needed
+const WEATHER_LAT = 22.684, WEATHER_LON = 91.789;
+
+function weatherLook(code, isDay){
+  // WMO weather code -> {icon, label, cssClass, rain}
+  if(code===0) return isDay ? {icon:'☀️',label:'Clear sky',cls:'sun',rain:false}
+                             : {icon:'🌙',label:'Clear night',cls:'moon',rain:false};
+  if(code<=3)  return isDay ? {icon:'⛅',label:'Partly cloudy',cls:'cloud',rain:false}
+                             : {icon:'☁️',label:'Partly cloudy',cls:'cloud',rain:false};
+  if(code===45||code===48) return {icon:'🌫️',label:'Fog',cls:'cloud',rain:false};
+  if(code>=51&&code<=55)   return {icon:'🌦️',label:'Light drizzle',cls:'rain',rain:true};
+  if(code>=61&&code<=67)   return {icon:'🌧️',label:'Rain',cls:'rain',rain:true};
+  if(code>=80&&code<=82)   return {icon:'🌧️',label:'Rain showers',cls:'rain',rain:true};
+  if(code>=71&&code<=77)   return {icon:'🌨️',label:'Snow',cls:'rain',rain:true};
+  if(code>=95)             return {icon:'⛈️',label:'Thunderstorm',cls:'storm',rain:true};
+  return {icon:'🌡️',label:'--',cls:'',rain:false};
+}
+
+async function fetchWeather(){
+  try{
+    const url='https://api.open-meteo.com/v1/forecast?latitude='+WEATHER_LAT+'&longitude='+WEATHER_LON
+      +'&current=temperature_2m,weather_code,is_day&daily=temperature_2m_max,temperature_2m_min'
+      +'&timezone=Asia%2FDhaka';
+    const r=await fetch(url);
+    const d=await r.json();
+    const temp=Math.round(d.current.temperature_2m);
+    const code=d.current.weather_code;
+    const isDay=d.current.is_day===1;
+    const w=weatherLook(code,isDay);
+
+    const iconEl=document.getElementById('weatherIcon');
+    iconEl.textContent=w.icon;
+    iconEl.className='weather-icon '+w.cls;
+    document.getElementById('rainDrops').style.display=w.rain?'block':'none';
+    document.getElementById('weatherTemp').textContent=temp+'°C';
+    document.getElementById('weatherDesc').textContent=w.label;
+
+    if(d.daily && d.daily.temperature_2m_max && d.daily.temperature_2m_min){
+      const hi=Math.round(d.daily.temperature_2m_max[0]);
+      const lo=Math.round(d.daily.temperature_2m_min[0]);
+      document.getElementById('weatherRange').textContent='↑'+hi+'° / ↓'+lo+'°';
+    }
+  }catch(e){
+    document.getElementById('weatherDesc').textContent='Weather load failed';
+  }
+}
+
+// ---------- HISTORY (Pico SD সারাংশ -> ESP32 -> Firebase /history) ----------
+const FB_ROOT = FB.replace(/\/data$/, "");
+const HIST_LIMIT = {hourly:48, daily:62, monthly:36};
+const EV_NAMES = {1:"SHORT-CIRCUIT", 2:"OVERTEMP", 4:"LVD", 8:"ESP32 RESTART", 16:"ROUTER REBOOT", 32:"MAINS CUT"};
+let histKind = "hourly", histRows = [];
+
+function esc(s){ return String(s).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+function hnum(x, d){ return (x!==undefined && x!==null && isFinite(+x)) ? (+x).toFixed(d) : '--'; }
+function evText(ev, gaps){
+  const a=[];
+  for(const b in EV_NAMES){ if(ev & Number(b)) a.push(EV_NAMES[b]); }
+  if(gaps>0) a.push("DATA GAP "+gaps+"s");
+  return a.join(", ");
+}
+
+async function loadHistory(kind){
+  if(kind) histKind = kind;
+  document.querySelectorAll('.htab').forEach(b=>b.classList.toggle('on', b.dataset.t===histKind));
+  const info = document.getElementById('histInfo');
+  try{
+    if(!fbToken){ await fbSignIn(); }
+    if(!fbToken){ info.textContent='Sign-in failed'; return; }
+    const mk = ()=>FB_ROOT+'/history/'+histKind+'.json?auth='+fbToken+'&orderBy='+encodeURIComponent('"$key"')+'&limitToLast='+HIST_LIMIT[histKind];
+    let r = await fetch(mk());
+    if(r.status===401){ fbToken=""; await fbSignIn(); r = await fetch(mk()); }
+    const d = await r.json();
+    if(!r.ok || (d && d.error)){ info.textContent='Error: '+((d && d.error) || r.status); return; }
+    histRows = d ? Object.keys(d).sort().map(k=>Object.assign({key:k}, d[k])) : [];
+    renderHistory();
+  }catch(e){ info.textContent='Load failed'; }
+}
+
+function renderHistory(){
+  const body = document.getElementById('histBody'), info = document.getElementById('histInfo');
+  if(!histRows.length){
+    body.innerHTML = '<tr><td colspan="8" style="text-align:center;color:#555;">No data yet (first row appears after one full period)</td></tr>';
+    info.textContent = '0 rows';
+    return;
+  }
+  let wi=0, wo=0, html='';
+  for(let i=histRows.length-1; i>=0; i--){
+    const r = histRows[i];
+    wi += +r.wi || 0; wo += +r.wo || 0;
+    const ts = String(r.ts || r.key);
+    const label = histKind==='hourly' ? ts.slice(5,16) : (histKind==='daily' ? ts.slice(5) : ts);
+    const flag = evText(+r.ev||0, +r.gaps||0);
+    html += '<tr><td>'+esc(label)+'</td><td>'+hnum(r.v,2)+'</td><td>'+hnum(r.vmin,2)+'</td><td>'+hnum(r.soc,0)+
+            '</td><td>'+hnum(r.wi,1)+'</td><td>'+hnum(r.wo,1)+'</td><td>'+hnum(r.t,1)+'</td>'+
+            (flag ? '<td class="warn" title="'+esc(flag)+'">&#9888;</td>' : '<td></td>')+'</tr>';
+  }
+  body.innerHTML = html;
+  info.textContent = histRows.length+' rows \u2022 IN '+wi.toFixed(1)+' Wh \u2022 OUT '+wo.toFixed(1)+' Wh';
+}
+
+function downloadHistCsv(){
+  if(!histRows.length) return;
+  const cols = ['ts','n','v','vmin','vmax','bi','si','li','t','soc','wi','wo','gaps','ev'];
+  const head = 'time,samples,v_avg,v_min,v_max,batt_mA,mains_mA,load_mA,temp_max,soc,wh_in,wh_out,gap_s,events';
+  const lines = histRows.map(r=>cols.map(c=>r[c]===undefined ? '' : String(r[c]).replace(/,/g,' ')).join(','));
+  const blob = new Blob([head+'\n'+lines.join('\n')+'\n'], {type:'text/csv'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'powerstation_'+histKind+'.csv';
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(()=>URL.revokeObjectURL(a.href), 2000);
+}
+setInterval(()=>loadHistory(), 300000);   // ৫ মিনিট পরপর রিফ্রেশ
+setTimeout(()=>loadHistory(), 2500);
+
+// ---------- LIVE POWER FLOW (v13, v14: bypass/backup) ----------
+let fpState = null, fpLast = 0;
+function fpUpdate(o){
+  const $ = id => document.getElementById(id);
+  const val = (id, num, u) => { $(id).innerHTML = num + '<tspan font-size="9" fill="#8a968e">' + u + '</tspan>'; };
+  const stale = !o.online;
+  const rs = o.relayState || 'off';
+  const soc = Math.max(0, Math.min(100, o.soc || 0));
+  const col = soc >= 40 ? '#22c55e' : (soc > 20 ? '#f5b942' : '#ef4444');   // v18: ২০%-এ বা নিচে লাল, ৪০%-এর নিচে হলুদ, বাকি সবুজ
+  const chgOn = !stale && !!o.chg && rs !== 'mainoff';
+  const ldOn = !stale && rs === 'on' && o.loadI > 50;
+  const mainsOn = (o.mainsOk === null || o.mainsOk === undefined) ? (o.solarV > 3) : o.mainsOk;
+  const byp = !stale && o.pm === 'bypass' && rs !== 'mainoff';   // v14: ব্যাটারি আলাদা, লোড মেইনস থেকে
+  $('fpRoot').classList.toggle('fp-stale', stale);
+  $('fpRoot').style.setProperty('--liq', col);
+
+  // ব্যাটারির তরল: লেভেল = SOC, ঢেউয়ের গতি = চার্জ/ডিসচার্জ অবস্থা
+  const liq = $('fpLiq');
+  liq.setAttribute('transform', 'translate(0,' + (38 + 52 * (1 - soc / 100)).toFixed(1) + ')');
+  const spd = chgOn ? 1.6 : (ldOn ? 2.6 : 4.5);
+  liq.querySelectorAll('.fp-wv').forEach((w, i) => { w.style.animationDuration = (spd * (i === 1 || i === 2 ? 1.35 : 1)).toFixed(2) + 's'; });
+  $('fpBub').style.display = chgOn ? '' : 'none';
+  $('fpBolt').style.display = chgOn ? '' : 'none';
+  $('fpAura').style.display = chgOn ? '' : 'none';
+  $('fpBody').setAttribute('stroke', (rs === 'lvd' || soc <= 10) ? '#ef4444' : 'url(#fpGlass)');
+  // v18: ব্যাটারি বন্ধ কিন্তু লোড মেইনস থেকে চলছে - ব্যাটারি আইকন ম্লান + "OFF" ব্যাজ
+  $('fpLiq').style.opacity = byp ? '.3' : '1';
+  $('fpBody').style.opacity = byp ? '.5' : '1';
+  $('fpBoff').style.display = byp ? '' : 'none';
+  $('fpSoc').textContent = soc.toFixed(0) + '%';
+  $('fpBva').textContent = o.battV.toFixed(2) + 'V ' + (o.battI / 1000).toFixed(2) + 'A' + (byp ? ' OFF' : '');
+
+  // মেইনস
+  $('fpPlug').style.color = mainsOn ? '#f5a524' : '#555555';
+  $('fpRings').style.display = (mainsOn && !stale) ? '' : 'none';
+  $('fpAc').style.display = (mainsOn && !stale) ? '' : 'none';
+  val('fpSv', o.solarV.toFixed(2), 'V');
+  val('fpSi', (o.solarI / 1000).toFixed(2), 'A');
+  val('fpSp', (o.solarP / 1000).toFixed(1), 'W');
+
+  // লোড
+  val('fpLv', o.loadV.toFixed(2), 'V');
+  $('fpLa').textContent = (o.loadI / 1000).toFixed(2) + 'A ' + (o.loadP / 1000).toFixed(1) + 'W';
+  const loadUp = !stale && rs === 'on';
+  $('fpLw').innerHTML = loadUp ? (o.loadP / 1000).toFixed(1) + '<tspan font-size="11" fill="#8a968e">W</tspan>' : '--';
+  const shortOn = !stale && rs === 'short';
+  $('fpSpark').style.display = shortOn ? '' : 'none';
+  $('fpN3').setAttribute('stroke', shortOn ? '#ef4444' : '#38bdf8');
+  $('fpN3').setAttribute('stroke-opacity', shortOn ? '1' : '.7');
+
+  // পাইপ: কারেন্ট যত বেশি, প্রবাহ তত দ্রুত ও উজ্জ্বল
+  const pipe = (id, on, mA) => {
+    const g = $(id);
+    g.style.display = on ? '' : 'none';
+    if (!on) return;
+    const A = Math.max(0, mA) / 1000;
+    const dur = Math.max(0.35, Math.min(2.2, 2.0 / (0.6 + A * 1.4))).toFixed(2) + 's';
+    g.style.opacity = Math.max(0.6, Math.min(1, 0.5 + A * 0.4)).toFixed(2);
+    g.querySelectorAll('path').forEach(p => { p.style.animationDuration = dur; });
+    g.querySelector('.fp-fl').setAttribute('stroke-width', (2.4 + Math.min(1.8, A * 0.9)).toFixed(1));
+  };
+  const mainsFeed = !stale && rs !== 'mainoff' && o.solarI > 50;   // v27: মেইনস -> লোড
+  pipe('fpPa', mainsFeed, o.solarI);
+  const bI = o.battI, bFlow = !stale && !byp && rs !== 'mainoff' && Math.abs(bI) > 50;   // v27: ব্যাটারি পাইপ
+  pipe('fpPb', bFlow, Math.abs(bI));
+  if (bFlow) {
+    const chgDir = bI < 0;   // ঋণাত্মক = চার্জ (লোড -> ব্যাটারি), ধনাত্মক = ডিসচার্জ (ব্যাটারি -> লোড)
+    const g = $('fpPb'), d = chgDir ? 'M224 66 H272' : 'M272 66 H224';
+    g.querySelectorAll('path').forEach(pt => pt.setAttribute('d', d));
+    g.querySelector('.fp-fl').setAttribute('stroke', chgDir ? '#22c55e' : '#38bdf8');
+    g.querySelector('.fp-fl').style.filter = 'drop-shadow(0 0 3px ' + (chgDir ? '#22c55e' : '#38bdf8') + ')';
+    g.querySelector('.fp-hd').setAttribute('stroke', chgDir ? '#d6ffe8' : '#d6e9ff');
+  }
+  $('fpCutA').style.display = (rs === 'mainoff') ? '' : 'none';
+  $('fpCutB').style.display = (rs === 'mainoff' || rs === 'short' || rs === 'lvd' || rs === 'overtemp') ? '' : 'none';
+
+
+  // স্ট্যাটাস পিল (Pico স্ক্রিনের মতোই অগ্রাধিকার)
+  let msg, c = '#22c55e', blink = false;
+  if (stale)                 { msg = 'OFFLINE - data stale'; c = '#ef4444'; blink = true; }
+  else if (rs === 'short')   { msg = 'SHORT-CIRCUIT! LOAD CUT'; c = '#ef4444'; blink = true; }
+  else if (rs === 'overtemp'){ msg = 'OVER-TEMP! CHARGE/LOAD OFF'; c = '#ef4444'; blink = true; }
+  else if (rs === 'lvd')     { msg = 'LOW BATTERY - LOAD OFF'; c = '#f5a524'; blink = true; }
+  else if (rs === 'reboot')  { msg = 'POWER-CYCLING LOAD...'; c = '#7dd3fc'; }
+  else if (rs === 'mainoff') { msg = 'MAIN SWITCH OFF - load & charge cut'; c = '#f5a524'; }
+  else if (byp)              { msg = (o.soc >= 99 ? 'FULL' : 'BATTERY OFF') + ': battery OFF, load on mains'; c = '#7dd3fc'; }
+  else if (!stale && o.pm === 'backup') { msg = 'MAINS OFF - on battery: ' + o.rt; c = '#f5a524'; }
+  else if (o.chg)            { msg = 'CHARGING: ' + (/\d/.test(o.ttf) ? 'full in ' + o.ttf : o.ttf); c = '#f5b942'; }
+  else                       { msg = 'BACKUP: ' + o.rt; c = '#22c55e'; }
+  const m = $('fpMsg');
+  m.textContent = msg;
+  m.setAttribute('fill', c);
+  m.classList.toggle('fp-blink', blink);
+  $('fpDot').setAttribute('fill', c);
+  $('fpBan').setAttribute('fill', c);
+  $('fpBan').setAttribute('stroke', c);
+}
+setInterval(()=>{ if(fpState && fpLast && Date.now()-fpLast>15000){ try{ fpUpdate(Object.assign({},fpState,{online:false})); }catch(e){} } }, 3000);
+
+
+// ================= v24: Home গেজ, Alerts, ট্যাব নেভিগেশন =================
+let lastD=null, curPage='home';
+function showPage(p){
+  curPage=p;
+  document.querySelectorAll('.page').forEach(e=>e.classList.toggle('on',e.id==='pg_'+p));
+  document.querySelectorAll('.nav button').forEach(b=>b.classList.toggle('on',b.dataset.p===p));
+  window.scrollTo(0,0);
+  if(p==='monitor'){ try{ drawCombo(comboCtx, combo, loadData, chgData); }catch(e){} }
+  if(p==='logs'||p==='alerts'){ try{ loadHistory(); }catch(e){} }
+  if(p==='alerts') alRender();
+}
+function socColor(s){ return s>=40?'#22c55e':(s>20?'#f5b942':'#ef4444'); }
+function homeUpdate(){
+  const o=fpState; if(!o) return;
+  const $=id=>document.getElementById(id), stale=!o.online, rs=o.relayState||'off';
+  const soc=Math.max(0,Math.min(100,o.soc||0)), col=socColor(soc);
+  $('hVolt').textContent=o.battV.toFixed(2)+' V';
+  $('hMv').textContent=o.solarV.toFixed(1); $('hLv').textContent=o.loadV.toFixed(1);
+  $('hCy').textContent=isNaN(o.cycles)?'--':o.cycles; $('hCap').textContent=isNaN(o.capAh)?'--':o.capAh;
+  $('hChg').textContent=(o.solarI/1000).toFixed(2)+' A'; $('hChgW').textContent=(o.solarP/1000).toFixed(1)+' W';
+  $('hLoad').textContent=(o.loadI/1000).toFixed(2)+' A'; $('hLoadW').textContent=(o.loadP/1000).toFixed(1)+' W';
+  let bp=lastD&&parseFloat(lastD.battery_power); if(!isFinite(bp)) bp=o.battV*o.battI;
+  $('hPow').textContent=(Math.abs(bp)/1000).toFixed(1)+' W';
+  $('hFanG').classList.toggle('spin',!!o.fanOn&&!stale); $('hFan').style.color=(o.fanOn&&!stale)?'var(--g)':'var(--mu)'; $('hFanTxt').textContent='FAN '+(o.fanMode||'AUTO')+' '+(o.fanOn?'ON':'OFF');
+  $('hTemp').textContent=o.temp.toFixed(1)+' °C'; $('hTemp').style.color=o.temp<40?'#fff':(o.temp<50?'#f5b942':'#ef4444');
+}
+// Alerts
+let alF='all';
+function alFilter(f){ alF=f; document.querySelectorAll('.atab').forEach(b=>b.classList.toggle('on',b.dataset.f===f)); alRender(); }
+function alList(){
+  const L=[], o=fpState, d=lastD||{}, rs=o?o.relayState:'';
+  const add=(lv,t,s)=>L.push({lv:lv,t:t,s:s});
+  if(!o){ return L; }
+  if(!o.online) add('critical','Device offline','No data from ESP32 for 15s+');
+  if(rs==='short') add('critical','Short-circuit / overcurrent','Load cut off - reset needed');
+  if(rs==='overtemp') add('critical','Over-temperature','Charge/load switched off');
+  if(rs==='lvd') add('critical','Low battery (LVD)','Load auto-disconnected');
+  if(o.online && o.temp>=50 && rs!=='overtemp') add('critical','Box temperature high',o.temp.toFixed(1)+' °C');
+  else if(o.online && o.temp>=40) add('warning','Box temperature warm',o.temp.toFixed(1)+' °C');
+  if(o.online && o.soc<=20 && rs!=='lvd') add('warning','Low battery',o.soc.toFixed(0)+' %');
+  if(rs==='mainoff') add('warning','Main switch OFF','Load & charge cut');
+  if(o.pm==='backup') add('warning','Mains is OFF','Running on battery');
+  if(o.online){
+    if(!d.solar_sensor_ok) add('critical','Mains sensor not found','INA228 0x40');
+    if(!d.batt_sensor_ok) add('critical','Battery sensor not found','INA228 0x44');
+    if(!d.load_sensor_ok) add('critical','Load sensor not found','INA228 0x41');
+    if(d.temp_sensor_ok===false||d.temp_sensor_ok==='false') add('critical','Temp sensor not found','DS18B20');
+    const po=(d.pico_online===true||d.pico_online==='true');
+    if(d.pico_online!==undefined && !po) add('warning','Pico logger offline','Display / SD logging stopped');
+    else if(po && (d.pico_stat===true||d.pico_stat==='true') && !(d.pico_sd===true||d.pico_sd==='true')) add('warning','SD card not found','Logging disabled');
+  }
+  if(!L.length) add('ok','System OK','All parameters normal');
+  return L;
+}
+function alRender(){
+  const L=alList(), box=document.getElementById('alNow'); if(!box) return;
+  const bad=L.filter(a=>a.lv==='critical'||a.lv==='warning').length;
+  const bd=document.getElementById('alBadge'); bd.textContent=bad; bd.style.display=bad?'block':'none';
+  const IC={critical:'!',warning:'▲',info:'i',ok:'✓'};
+  const mk=a=>'<div class="al '+a.lv+'"><div class="ic">'+IC[a.lv]+'</div><div><b>'+esc(a.t)+'</b><small>'+esc(a.s)+'</small></div><div class="tm">now</div></div>';
+  box.innerHTML=L.filter(a=>alF==='all'||a.lv===alF||(alF!=='all'&&a.lv==='ok'&&false)).map(mk).join('')||'<div class="sec">none</div>';
+  const pb=document.getElementById('alPast'), rows=[];
+  histRows.slice().reverse().forEach(r=>{ const ev=+r.ev||0; if(!ev&&!(+r.gaps>0)) return;
+    const crit=!!(ev&(1|2|4)); const lv=crit?'critical':'warning';
+    if(alF!=='all'&&alF!==lv) return;
+    rows.push('<div class="al '+lv+'"><div class="ic">'+(crit?'!':'▲')+'</div><div><b>'+esc(evText(ev,+r.gaps||0))+'</b><small>V '+hnum(r.v,2)+' · SOC '+hnum(r.soc,0)+'%</small></div><div class="tm">'+esc(String(r.ts||r.key).slice(5,16))+'</div></div>'); });
+  pb.innerHTML=rows.slice(0,20).join('')||'<div class="al info"><div class="ic">i</div><div><b>No past events</b><small>Hourly SD summary has no flags</small></div></div>';
+}
+// handleData / renderHistory-কে মুড়ে নতুন UI আপডেট
+(function(){
+  const _hd=handleData; handleData=function(d){ lastD=d; _hd(d); try{ homeUpdate(); alRender(); zcUpdate(); }catch(e){ console.error(e); } };
+  const _rh=renderHistory; renderHistory=function(){ _rh(); try{ alRender(); }catch(e){} };
+})();
+setInterval(()=>{ try{ homeUpdate(); alRender(); zcUpdate(); }catch(e){} },3000);
+
+
+const cv=n=>getComputedStyle(document.documentElement).getPropertyValue(n).trim()||'#000';
+function drawCombo(ctx, canvas, loadArr, chgArr){
+  const PL=30,PB=18,PT=12,PR=8;
+  canvas.width=canvas.offsetWidth||200;
+  const W=canvas.width,H=canvas.height,gW=W-PL-PR,gH=H-PB-PT;
+  const bg=ctx.createLinearGradient(0,0,0,H); bg.addColorStop(0,cv('--cbg0')); bg.addColorStop(1,cv('--cbg1'));
+  ctx.clearRect(0,0,W,H); ctx.fillStyle=bg; ctx.fillRect(0,0,W,H);
+  const data=loadArr.length>=2?loadArr:chgArr;
+  const axes=()=>{ ctx.strokeStyle=cv('--axis'); ctx.lineWidth=1; ctx.beginPath(); ctx.moveTo(PL,PT); ctx.lineTo(PL,PT+gH); ctx.lineTo(PL+gW,PT+gH); ctx.stroke(); };
+  if(data.length<2){ axes(); return; }
+  const rawMax=Math.max(...loadArr.map(x=>x.v),...chgArr.map(x=>x.v),1);
+  const mg=Math.pow(10,Math.floor(Math.log10(rawMax))), yMax=Math.ceil(rawMax/mg)*mg, ys=5;
+  ctx.setLineDash([3,4]);
+  for(let i=0;i<=ys;i++){ const y=PT+gH-(i/ys)*gH, v=(yMax/ys)*i;
+    ctx.strokeStyle=cv('--grid'); ctx.beginPath(); ctx.moveTo(PL,y); ctx.lineTo(PL+gW,y); ctx.stroke();
+    ctx.fillStyle='#6f84b8'; ctx.font='8px sans-serif'; ctx.textAlign='right'; ctx.fillText(v>=1000?(v/1000).toFixed(1)+'k':v.toFixed(v<10?1:0),PL-4,y+3); }
+  ctx.setLineDash([]);
+  const tm=t=>{ if(!t||t.length<5) return 0; const p=t.split(':'); return +p[0]*60+ +p[1]; };
+  const t0=tm(data[0].t); let tr=tm(data[data.length-1].t)-t0; if(tr<=0) tr=1;
+  const xp=t=>{ let d=tm(t)-t0; if(d<0) d+=1440; return PL+(d/tr)*gW; };
+  for(let h2=Math.floor(t0/60);h2<=Math.ceil((t0+tr)/60);h2++){ let d=h2*60-t0; if(d<0) d+=1440; if(d>tr+1) continue;
+    ctx.fillStyle='#6f84b8'; ctx.textAlign='center'; ctx.fillText(String(h2%24).padStart(2,'0'),PL+(d/tr)*gW,H-4); }
+  let bs=null;
+  data.forEach((d,i)=>{ if(d.charging&&bs===null) bs=i; if((!d.charging||i===data.length-1)&&bs!==null){ const x1=xp(data[bs].t),x2=xp(data[i].t); ctx.fillStyle='rgba(245,165,36,.08)'; ctx.fillRect(x1,PT,x2-x1,gH); bs=null; } });
+  const line=(arr,col,rgb)=>{ if(arr.length<2) return;
+    const pts=arr.map(d=>[xp(d.t),PT+gH-(Math.abs(d.v)/yMax)*gH]);
+    const g=ctx.createLinearGradient(0,PT,0,PT+gH); g.addColorStop(0,'rgba('+rgb+',.38)'); g.addColorStop(1,'rgba('+rgb+',0)');
+    ctx.beginPath(); pts.forEach((p,i)=>i?ctx.lineTo(p[0],p[1]):ctx.moveTo(p[0],p[1])); ctx.lineTo(pts[pts.length-1][0],PT+gH); ctx.lineTo(pts[0][0],PT+gH); ctx.closePath(); ctx.fillStyle=g; ctx.fill();
+    ctx.save(); ctx.shadowBlur=0; ctx.strokeStyle=col; ctx.lineWidth=2; ctx.lineJoin='round'; ctx.beginPath(); pts.forEach((p,i)=>i?ctx.lineTo(p[0],p[1]):ctx.moveTo(p[0],p[1])); ctx.stroke();
+    const e=pts[pts.length-1]; ctx.fillStyle='#fff'; ctx.beginPath(); ctx.arc(e[0],e[1],3.5,0,6.283); ctx.fill(); ctx.restore();
+    const txt=Math.abs(arr[arr.length-1].v).toFixed(0)+' mA'; ctx.font='bold 9px sans-serif'; const tw=ctx.measureText(txt).width+10, bx=Math.min(e[0]-tw/2,W-tw-2), by=Math.max(e[1]-20,2);
+    ctx.fillStyle='rgba(8,20,48,.9)'; ctx.strokeStyle=col; ctx.lineWidth=1; ctx.beginPath(); ctx.roundRect?ctx.roundRect(bx,by,tw,15,5):ctx.rect(bx,by,tw,15); ctx.fill(); ctx.stroke();
+    ctx.fillStyle=col; ctx.textAlign='center'; ctx.fillText(txt,bx+tw/2,by+11); };
+  line(chgArr,'#f5a524','245,165,36'); line(loadArr,'#38bdf8','56,189,248'); axes();
+}
+
+// ================= v25: জিরো ক্যালিব্রেশন UI =================
+let zcPrev='', zcOkNow=false;
+function zcUpdate(){
+  const d=lastD; if(!d) return;
+  const T=v=>(v===true||v==='true'), $=id=>document.getElementById(id);
+  const vs=parseFloat(d.solar_voltage)||0, vb=parseFloat(d.battery_voltage)||0, vl=parseFloat(d.load_voltage)||0;
+  $('zcVs').textContent=vs.toFixed(2)+' V'; $('zcVb').textContent=vb.toFixed(2)+' V'; $('zcVl').textContent=vl.toFixed(2)+' V';
+  const fw=d.zc_state!==undefined, f=(x,u)=>fw?(parseFloat(x)||0).toFixed(1)+' '+u:'--';
+  $('zcOs').textContent=f(d.zc_off_s,'mA'); $('zcOb').textContent=f(d.zc_off_b,'mA'); $('zcOl').textContent=f(d.zc_off_l,'mA');
+  $('zcNs').textContent=f(d.zc_noise_s,'mA'); $('zcNb').textContent=f(d.zc_noise_b,'mA'); $('zcNl').textContent=f(d.zc_noise_l,'mA');
+  const sens=T(d.solar_sensor_ok)&&T(d.batt_sensor_ok)&&T(d.load_sensor_ok), zero=vs<0.5&&vb<0.5&&vl<0.5;
+  let why='';
+  if(!fw) why='Needs ESP32 v25 firmware.';
+  else if(!bleActive()) why='Connect Bluetooth first (calibration is Bluetooth-only).';
+  else if(!sens) why='A sensor is not found.';
+  else if(!zero) why='Voltage must be 0 on all three sensors (now '+vs.toFixed(2)+' / '+vb.toFixed(2)+' / '+vl.toFixed(2)+' V).';
+  else if(d.zc_state==='running') why='Calibrating...';
+  zcOkNow=!why;
+  $('zcBtn').disabled=!!why;
+  $('zcMsg').textContent=why||'Ready: all voltages are 0.';
+  const st=d.zc_state;
+  if(zcPrev==='running' && st && st!=='running'){
+    const M={ok:'Zero calibration saved.',volt:'Stopped: voltage is not 0.',range:'Offset too large (>50 mA), not saved. Check wiring/sensor.',sensor:'Stopped: a sensor is missing.'};
+    if(M[st]) bleToast(M[st], 4000);
+  }
+  zcPrev=st||'';
+}
+async function zcStart(){
+  if(!zcOkNow) return;
+  if(!confirm('Make sure NO source, load or battery is connected. Calibrate zero now?')) return;
+  const ok=await bleSendCmd('/zerocal_cmd.json',1);
+  if(ok) bleToast('Calibrating... (about 2 seconds)',3000);
+}
+async function zcReset(){
+  if(!bleActive()){ alert('Connect Bluetooth first.'); return; }
+  if(!confirm('Reset zero offsets and noise filter to 0?')) return;
+  const ok=await bleSendCmd('/zeroreset_cmd.json',1);
+  if(ok) bleToast('Zero calibration reset.',3000);
+}
+
+
+try{ if('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(function(){}); }catch(e){}
+setInterval(fetchData,3000);
+setInterval(updateTime,1000);
+setInterval(fetchWeather,900000);   // update every 15 minutes
+fetchData();
+fetchWeather();
+</script>
+</body>
+</html>
