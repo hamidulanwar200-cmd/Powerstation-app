@@ -1146,7 +1146,12 @@ function handleData(d){
     if(hb!==lastHb){ lastHb=hb; lastHbTime=Date.now(); }
     const sec=(Date.now()-lastHbTime)/1000;
     if(sec<30){ document.getElementById('dot').className='dot online'; document.getElementById('statusTxt').textContent='Online'; }
-    else{ document.getElementById('dot').className='dot offline'; document.getElementById('statusTxt').textContent='Offline ('+Math.floor(sec)+'s)'; }
+    else{
+      // v28: ESP-র নিজের লেখা শেষ Dhaka সময় = শেষ কখন চালু ছিল (অ্যাপ বন্ধ থাকলেও ঠিক থাকে)
+      const lastOn=(dhakaStr && dhakaStr!=='--:--:--')?dhakaStr:'';
+      document.getElementById('dot').className='dot offline';
+      document.getElementById('statusTxt').innerHTML='Offline ('+Math.floor(sec)+'s)'+(lastOn?'<br><small style="font-size:10px;opacity:.8">Last on '+lastOn+'</small>':'');
+    }
 
   } catch(e){
     document.getElementById('dot').className='dot offline';
