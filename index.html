@@ -753,7 +753,10 @@ function updateLinkTiles(){
   if(!gotData){ setDev('esp','na','?'); }
   else if(bleActive() || (Date.now()-lastHbTime)/1000<30){ setDev('esp','ok','ONLINE'); }
   else { setDev('esp','bad','OFFLINE'); }
-  if(gotData && !bleActive() && (Date.now()-lastHbTime)/1000>=30) ['swL','swC','swB','swF'].forEach(i=>setDev(i,'na','?'));
+  if(gotData && !bleActive() && (Date.now()-lastHbTime)/1000>=30){
+    ['inaM','inaB','inaL','temp','fan','swL','swC','swB','swF','pico','disp','sd','rtc'].forEach(i=>setDev(i,'na','?'));
+    const ft=document.getElementById('dev_fan'); if(ft) ft.classList.remove('spin');
+  }
   // ইন্টারনেট/Firebase
   if(navigator.onLine===false) setDev('cloud','bad','NO NET');
   else if(bleActive()) setDev('cloud','na','NOT USED');
@@ -1049,7 +1052,7 @@ function handleData(d){
 
     fanModeNow=fanMode.toLowerCase();
     setFanUi(fanMode, fanOn);
-    fpState={online:true,solarV,solarI,solarP,battV,battI,loadV,loadI,loadP,soc,temp:battTemp,chg:isChg,relayState,pm,mainsOk,fanOn,fanMode,ttf:timeToFullTxt,rt:runtimeTxt,cycles:cycleCount,capAh};
+    fpState={online:(bleActive()||hb!==lastHb||(Date.now()-lastHbTime)/1000<30),solarV,solarI,solarP,battV,battI,loadV,loadI,loadP,soc,temp:battTemp,chg:isChg,relayState,pm,mainsOk,fanOn,fanMode,ttf:timeToFullTxt,rt:runtimeTxt,cycles:cycleCount,capAh};
     fpLast=Date.now();
     try{ fpUpdate(fpState); }catch(e){ console.error('flow panel', e); }
 
