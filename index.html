@@ -674,7 +674,8 @@ function renderDeviceStatus(d){
   else if(!stat){ setDev('disp','na','OLD FW'); setDev('sd','na','OLD FW'); setDev('rtc','na','OLD FW'); }
   else {
     const sd=T(d.pico_sd), rtc=T(d.pico_rtc), dp=T(d.pico_disp);
-    setDev('sd', sd?'ok':'bad', sd?'OK':'NOT FOUND');
+    const sdm=T(d.pico_sd_mod);
+    setDev('sd', sd?'ok':(sdm?'warn':'bad'), sd?'OK':(sdm?'NO CARD':'NOT FOUND'));
     setDev('rtc', rtc?'ok':'warn', rtc?'OK':'NOT SET');
     setDev('disp', dp?'ok':'na', dp?'OK':'UNVERIFIED');   // ID না পড়তে পারলে লাল নয়, অজানা
   }
@@ -1678,7 +1679,7 @@ function alList(){
     if(d.temp_sensor_ok===false||d.temp_sensor_ok==='false') add('critical','Temp sensor not found','DS18B20');
     const po=(d.pico_online===true||d.pico_online==='true');
     if(d.pico_online!==undefined && !po) add('warning','Pico logger offline','Display / SD logging stopped');
-    else if(po && (d.pico_stat===true||d.pico_stat==='true') && !(d.pico_sd===true||d.pico_sd==='true')) add('warning','SD card not found','Logging disabled');
+    else if(po && (d.pico_stat===true||d.pico_stat==='true') && !(d.pico_sd===true||d.pico_sd==='true')) { const sm=(d.pico_sd_mod===true||d.pico_sd_mod==='true'); add('warning', sm?'Memory card missing':'SD card not found', sm?'Insert a FAT32 card - logging disabled':'Logging disabled'); }
   }
   if(!L.length) add('ok','System OK','All parameters normal');
   return L;
